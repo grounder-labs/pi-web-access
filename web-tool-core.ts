@@ -63,6 +63,8 @@ export interface WebSearchConfig {
 	tinyfishApiKey?: unknown;
 	valyuApiKey?: unknown;
 	keenableApiKey?: unknown;
+	grounderBaseUrl?: unknown;
+	grounderApiKey?: unknown;
 	ceramicApiKey?: unknown;
 	linkupApiKey?: unknown;
 	linkupDepth?: unknown;

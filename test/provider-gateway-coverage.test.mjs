@@ -12,6 +12,7 @@ const providers = [
 	["ceramic", "ceramic", "searchWithCeramic", "https://api.ceramic.ai/search", "Authorization"],
 	["deepseek", "deepseek", "searchWithDeepSeek", "https://api.deepseek.com/v1/tools/search", "Authorization",
 		["extractWithDeepSeek", "https://api.deepseek.com/v1/tools/fetch"]],
+	["grounder", "grounder", "searchWithGrounder", "https://api.grounder.net/v1/search", "Authorization"],
 	["jina-search", "jinaSearch", "searchWithJina", "https://s.jina.ai/gateway%20query", "Authorization"],
 	["kagi", "kagi", "searchWithKagi", "https://kagi.com/api/v1/search", "Authorization",
 		["extractWithKagi", "https://kagi.com/api/v1/extract"]],

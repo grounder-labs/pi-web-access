@@ -25,7 +25,7 @@ export const SEARCH_PROVIDER_KINDS = {
 	firecrawl: "retrieval", jina: "retrieval", searxng: "retrieval", degoog: "retrieval",
 	duckduckgo: "retrieval", perplexity: "retrieval", kimi: "retrieval", exa: "retrieval",
 	kagi: "retrieval", ollama: "retrieval", anysearch: "retrieval", valyu: "retrieval",
-	bocha: "retrieval", baizhi: "retrieval", zai: "retrieval", keenable: "retrieval",
+	bocha: "retrieval", baizhi: "retrieval", zai: "retrieval", keenable: "retrieval", grounder: "retrieval",
 	ceramic: "retrieval", deepseek: "retrieval", linkup: "retrieval", ninerouter: "retrieval",
 	cloudflare: "retrieval",
 } as const satisfies Record<BuiltinSearchProvider, RouteKind>;

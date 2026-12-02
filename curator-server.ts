@@ -305,6 +305,7 @@ export function startCuratorServer(
 		if (provider === "zai") return availableProviders.zai;
 		if (provider === "valyu") return availableProviders.valyu;
 		if (provider === "keenable") return availableProviders.keenable;
+		if (provider === "grounder") return availableProviders.grounder;
 		if (provider === "ceramic") return availableProviders.ceramic;
 		if (provider === "linkup") return availableProviders.linkup;
 		if (provider === "ninerouter") return availableProviders.ninerouter;

@@ -146,6 +146,34 @@ test("Grounder never sends a count or recency, and applies domain filters and nu
 	assert.equal(output.filtered[2].snippet.length, 2000);
 });
 
+test("Grounder strips the query, cuts it to 2,000 characters, and sends nothing for an empty one", async () => {
+	const output = await inHome({}, `
+		const bodies = [];
+		globalThis.fetch = async (_url, init) => {
+			bodies.push(JSON.parse(init.body));
+			return new Response(JSON.stringify({ results: [] }), { status: 200 });
+		};
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const long = "abcde".repeat(500);
+		await searchWithGrounder("  padded  ");
+		await searchWithGrounder("  " + long + "  ");
+		await searchWithGrounder("x".repeat(1999) + "\\u{1F600}");
+		const errors = [];
+		for (const empty of ["", "   \\n\\t "]) {
+			try { await searchWithGrounder(empty); } catch (error) { errors.push(String(error)); }
+		}
+		console.log(JSON.stringify({ queries: bodies.map(body => body.query), keys: bodies.map(body => Object.keys(body)), errors }));
+	`);
+	assert.equal(output.queries.length, 3);
+	assert.equal(output.queries[0], "padded");
+	assert.equal(output.queries[1].length, 2000);
+	assert.equal(output.queries[1], "abcde".repeat(500).slice(0, 2000));
+	assert.equal(output.queries[2], "x".repeat(1999));
+	assert.deepEqual(output.keys, [["query"], ["query"], ["query"]]);
+	assert.equal(output.errors.length, 2);
+	for (const error of output.errors) assert.match(error, /Grounder search query must not be empty/);
+});
+
 test("Grounder fails a 401, a 402 and a 429 with Grounder's message and what to do", async () => {
 	const script = (status) => `
 		globalThis.fetch = async () => new Response(${JSON.stringify(JSON.stringify(ERROR_BODIES[status]))}, { status: ${status} });
@@ -156,7 +184,7 @@ test("Grounder fails a 401, a 402 and a 429 with Grounder's message and what to 
 	`;
 	const keyless401 = (await inHome({}, script(401))).error;
 	assert.match(keyless401, /Grounder error 401: unauthorized: The key is invalid, revoked or expired\./);
-	assert.match(keyless401, /Grounder wants a key here; set grounderApiKey in .*web-search\.json or GROUNDER_API_KEY, with a key from https:\/\/grounder\.net\/account\/keys/);
+	assert.match(keyless401, /Grounder wants a key here; set grounderApiKey in .*web-search\.json or GROUNDER_API_KEY to search on your Grounder account, with a key from https:\/\/grounder\.net\/account\/keys/);
 	const keyed401 = (await inHome({ grounderApiKey: "bad-key" }, script(401))).error;
 	assert.match(keyed401, /Grounder error 401: unauthorized/);
 	assert.match(keyed401, /the key was refused; check it at https:\/\/grounder\.net\/account\/keys/);
@@ -165,7 +193,7 @@ test("Grounder fails a 401, a 402 and a 429 with Grounder's message and what to 
 	const keyless402 = (await inHome({}, script(402))).error;
 	assert.match(keyless402, /Grounder error 402: payment_required: A search outside the free allowance requires payment\./);
 	assert.match(keyless402, /free searches are used up and Grounder is asking for payment; pi-web-access never pays/);
-	assert.match(keyless402, /GROUNDER_API_KEY, with a key from https:\/\/grounder\.net\/account\/keys/);
+	assert.match(keyless402, /GROUNDER_API_KEY to search on your Grounder account, with a key from https:\/\/grounder\.net\/account\/keys/);
 
 	const keyless429 = (await inHome({}, script(429))).error;
 	assert.match(keyless429, /Grounder error 429: daily_limit_reached: The free daily limit is reached\./);

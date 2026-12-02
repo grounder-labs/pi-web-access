@@ -7,14 +7,17 @@ import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
-// Grounder sends each question to sources it chose by hand, and each result names its source.
-// It works without a key within a free daily limit; a key lifts the limit.
+// Grounder sends each question to sources it chose by hand.
+// Without a key it uses Grounder's free searches, which are limited per day; a key searches on the
+// person's Grounder account.
 const GROUNDER_SEARCH_URL = "https://api.grounder.net/v1/search";
 const GROUNDER_CLIENT = "pi-web-access";
 const GROUNDER_KEYS_URL = "https://grounder.net/account/keys";
 const CONFIG_PATH = getWebSearchConfigPath();
 const SEARCH_TIMEOUT_MS = 60_000;
 const MAX_SNIPPET_CHARS = 2_000;
+// Grounder answers 400 to a longer query.
+const MAX_QUERY_CHARS = 2_000;
 
 interface WebSearchConfig {
 	grounderBaseUrl?: unknown;
@@ -87,10 +90,10 @@ function describeError(body: string): string {
 }
 
 function failureHint(status: number, hasKey: boolean): string {
-	const getKey = `set grounderApiKey in ${CONFIG_PATH} or GROUNDER_API_KEY, with a key from ${GROUNDER_KEYS_URL}`;
+	const getKey = `set grounderApiKey in ${CONFIG_PATH} or GROUNDER_API_KEY to search on your Grounder account, with a key from ${GROUNDER_KEYS_URL}`;
 	if (status === 402) return ` (the free searches are used up and Grounder is asking for payment; pi-web-access never pays, so ${getKey})`;
 	if (status === 401) return hasKey ? ` (the key was refused; check it at ${GROUNDER_KEYS_URL})` : ` (Grounder wants a key here; ${getKey})`;
-	if (status === 429 && !hasKey) return ` (the free daily limit may be reached; ${getKey})`;
+	if (status === 429 && !hasKey) return ` (the free searches for today may be used up; ${getKey})`;
 	return "";
 }
 
@@ -99,7 +102,17 @@ export function isGrounderAvailable(): boolean {
 	return true;
 }
 
+/** Strip the query and cut it to Grounder's limit, without leaving half a surrogate pair at the end. */
+function prepareQuery(query: string): string {
+	let prepared = query.trim().slice(0, MAX_QUERY_CHARS);
+	const last = prepared.charCodeAt(prepared.length - 1);
+	if (last >= 0xd800 && last <= 0xdbff) prepared = prepared.slice(0, -1);
+	return prepared.trim();
+}
+
 export async function searchWithGrounder(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
+	query = prepareQuery(query);
+	if (!query) throw new Error("Grounder search query must not be empty");
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const headers: Record<string, string> = {

@@ -2,16 +2,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { applyDomainFilter } from "./domain-filter-normalization.ts";
-import type { ExtractedContent } from "./extract.ts";
+import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
+import { loadConfiguredFetchContentUserAgent, loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, isRecord, resolveProviderApiUrl } from "./utils.ts";
 
 // Grounder sends each question to sources it chose by hand.
 // Without a key it uses Grounder's free searches, which are limited per day; a key searches on the
 // person's Grounder account.
 const GROUNDER_SEARCH_URL = "https://api.grounder.net/v1/search";
+const GROUNDER_SETTINGS_URL = "https://api.grounder.net/v1/search/settings";
 const GROUNDER_CLIENT = "pi-web-access";
 const GROUNDER_KEYS_URL = "https://grounder.net/account/keys";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -23,6 +25,8 @@ const MAX_QUERY_CHARS = 2_000;
 interface WebSearchConfig {
 	grounderBaseUrl?: unknown;
 	grounderApiKey?: unknown;
+	grounderFormat?: unknown;
+	grounderUserAgent?: unknown;
 }
 
 interface GrounderResult {
@@ -115,6 +119,16 @@ function failureHint(status: number, hasKey: boolean): string {
 	return "";
 }
 
+/** The headers of every Grounder request: JSON both ways, this extension's name, and the key as a Bearer token when there is one. */
+function grounderHeaders(apiKey: string | null): Record<string, string> {
+	return {
+		Accept: "application/json",
+		"Content-Type": "application/json",
+		"User-Agent": GROUNDER_CLIENT,
+		...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+	};
+}
+
 // No key is needed, so the provider is always usable once it is named.
 export function isGrounderAvailable(): boolean {
 	return true;
@@ -134,12 +148,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const purpose = options.objective?.trim();
-	const headers: Record<string, string> = {
-		Accept: "application/json",
-		"Content-Type": "application/json",
-		"User-Agent": GROUNDER_CLIENT,
-		...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-	};
+	const headers = grounderHeaders(apiKey);
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const timeoutSignal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	let response: Response;
@@ -228,4 +237,188 @@ function mapInlineContent(results: readonly MappedResult[]): ExtractedContent[] 
 	return results.flatMap(result => result.content.trim().length > 0
 		? [{ url: result.url, title: result.title, content: result.content, error: null }]
 		: []);
+}
+
+// ---- fetch_content: reading named pages through Grounder ----
+
+const GROUNDER_FORMATS = ["full-page", "highlights", "summary"] as const;
+export type GrounderFormat = typeof GROUNDER_FORMATS[number];
+// fetch_content asks for a page, so the whole page is the default; a summary or highlights is an opt-in.
+const DEFAULT_GROUNDER_FORMAT: GrounderFormat = "full-page";
+const READ_TIMEOUT_MS = 60_000;
+const SAVED_AGENT_TTL_MS = 30_000;
+const UNREAD_REASONS: Record<string, string> = {
+	not_found: "the page was not found",
+	refused: "the site refuses readers",
+	timed_out: "the read timed out",
+	unreadable: "no text came back",
+};
+
+/** A setting of the Grounder fetch provider that is not valid. It stops the read instead of moving on to the next provider. */
+export class GrounderConfigError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "GrounderConfigError";
+	}
+}
+
+export function isGrounderConfigError(err: unknown): boolean {
+	return err instanceof GrounderConfigError;
+}
+
+/** `grounderFormat` from web-search.json: the shape Grounder returns a read page in. */
+export function loadGrounderFormat(): GrounderFormat {
+	const value = loadConfig().grounderFormat;
+	if (value === undefined) return DEFAULT_GROUNDER_FORMAT;
+	if (typeof value !== "string" || !GROUNDER_FORMATS.includes(value as GrounderFormat)) {
+		throw new GrounderConfigError(`grounderFormat in ${CONFIG_PATH} must be one of: ${GROUNDER_FORMATS.join(", ")}`);
+	}
+	return value as GrounderFormat;
+}
+
+function userAgentSetting(value: unknown, label: string): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string" || value.trim().length === 0 || value.trim().length > 512 || !/^[\x20-\x7e]+$/.test(value.trim())) {
+		throw new GrounderConfigError(`${label} must be a non-empty string of at most 512 printable ASCII characters`);
+	}
+	return value.trim();
+}
+
+let savedAgentCache: { key: string; at: number; userAgent: string | null } | null = null;
+
+/** The user agent saved on the person's Grounder account, or null when none is saved. Kept for a short while per key. */
+async function savedUserAgent(apiKey: string, signal: AbortSignal): Promise<string | null> {
+	if (savedAgentCache && savedAgentCache.key === apiKey && Date.now() - savedAgentCache.at < SAVED_AGENT_TTL_MS) return savedAgentCache.userAgent;
+	const response = await fetchWithCredentialRedirects(resolveProviderApiUrl("grounder", GROUNDER_SETTINGS_URL, loadConfig().grounderBaseUrl), {
+		method: "GET",
+		headers: { Accept: "application/json", "User-Agent": GROUNDER_CLIENT, Authorization: `Bearer ${apiKey}` },
+		signal,
+	}, ["Authorization"]);
+	if (!response.ok) {
+		const errorText = redactCredential(describeError(await response.text()), apiKey).slice(0, 300);
+		throw new Error(`Grounder settings error ${response.status}: ${errorText}${failureHint(response.status, true)}`);
+	}
+	const data: unknown = await response.json().catch(() => null);
+	const direct = isRecord(data) && isRecord(data.direct) ? data.direct : null;
+	const userAgent = direct && typeof direct.user_agent === "string" && direct.user_agent.trim() ? direct.user_agent : null;
+	savedAgentCache = { key: apiKey, at: Date.now(), userAgent };
+	return userAgent;
+}
+
+/**
+ * The user agent a read sends. Grounder reads a page with the reader's own user agent, never one it makes up:
+ * 1. `GROUNDER_USER_AGENT`, else `grounderUserAgent` in web-search.json (the variable wins, as API keys' do);
+ * 2. `fetchContent.userAgent`, when the person set it (this extension's built-in default is not theirs, so it never counts);
+ * 3. with a key, the one saved on the person's Grounder account: the read then sends none and Grounder uses the saved one.
+ * With none of these the page is not sent to Grounder at all.
+ */
+async function readUserAgent(apiKey: string | null, signal: AbortSignal): Promise<{ send: string | undefined } | null> {
+	const own = userAgentSetting(process.env.GROUNDER_USER_AGENT, "GROUNDER_USER_AGENT")
+		?? userAgentSetting(loadConfig().grounderUserAgent, `grounderUserAgent in ${CONFIG_PATH}`)
+		?? loadConfiguredFetchContentUserAgent();
+	if (own) return { send: own };
+	if (apiKey && await savedUserAgent(apiKey, signal)) return { send: undefined };
+	return null;
+}
+
+const NO_USER_AGENT = "Grounder reads a page with your own browser's user agent, and none is set. Set grounderUserAgent in "
+	+ `${CONFIG_PATH} or GROUNDER_USER_AGENT to your browser's user agent, or save one on your Grounder account and set a key`;
+
+function hostAndPath(value: string): string | null {
+	const url = URL.parse(value.trim()) ?? URL.parse(`https://${value.trim()}`);
+	if (!url) return null;
+	return `${url.hostname.toLowerCase().replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+}
+
+/** The read's pages that are this address: the address as asked, the address it ended at, or the same host and path. */
+function pageMatches(asked: string, finalUrl: string | null) {
+	const forms = new Set([asked, ...(finalUrl ? [finalUrl] : [])].map(hostAndPath).filter((form): form is string => form !== null));
+	return (url: unknown, canonical?: unknown): boolean => [url, canonical].some(value => {
+		if (typeof value !== "string" || !value) return false;
+		const form = hostAndPath(value);
+		return form !== null && forms.has(form);
+	});
+}
+
+function unreadReason(data: Record<string, unknown>, matches: (url: unknown) => boolean): string | null {
+	const unread = Array.isArray(data.unread) ? data.unread : [];
+	const entry = unread.find((item): item is Record<string, unknown> => isRecord(item) && matches(item.url));
+	if (entry) return UNREAD_REASONS[String(entry.reason)] ?? String(entry.reason ?? "unknown reason");
+	const pages = isRecord(data.direct) && Array.isArray(data.direct.pages) ? data.direct.pages : [];
+	const page = pages.find((item): item is Record<string, unknown> => isRecord(item) && matches(item.url) && item.status === "not_read");
+	if (page) return text(page.problem) || text(page.reason) || "no text came back";
+	return null;
+}
+
+/**
+ * Read one page through Grounder (`POST /v1/search` with `urls`). pi-web-access fetches each address on its own, so every
+ * request names one page and Grounder's limit of pages a request is never reached. A page Grounder could not read is an error
+ * naming why, not an empty page, so fetchRouting moves on to its next provider.
+ */
+export async function extractWithGrounder(
+	url: string,
+	signal?: AbortSignal,
+	options: Pick<ExtractOptions, "timeoutMs" | "lookup" | "prompt"> = {},
+): Promise<ExtractedContent> {
+	const format = loadGrounderFormat();
+	const apiKey = await getApiKey(signal);
+	const timeoutMs = options.timeoutMs ?? READ_TIMEOUT_MS;
+	const timeoutSignal = AbortSignal.timeout(timeoutMs);
+	const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+	const activityId = activityMonitor.logStart({ type: "fetch", url });
+	try {
+		const agent = await readUserAgent(apiKey, requestSignal);
+		if (!agent) throw new Error(NO_USER_AGENT);
+		const ssrf = loadSsrfConfig();
+		await validateRemoteUrl(url, {
+			allowRanges: ssrf.allowRanges,
+			trustEnvProxy: ssrf.trustEnvProxy,
+			domainPolicy: loadFetchContentDomainPolicy(),
+			...(options.lookup ? { lookup: options.lookup } : {}),
+		});
+		// The question the page is read for: the call's prompt, else one that names the page and asks nothing more.
+		const query = prepareQuery(options.prompt ?? "") || prepareQuery(`What does ${url} say?`);
+		const response = await fetchWithCredentialRedirects(resolveProviderApiUrl("grounder", GROUNDER_SEARCH_URL, loadConfig().grounderBaseUrl), {
+			method: "POST",
+			headers: grounderHeaders(apiKey),
+			body: JSON.stringify({ query, urls: [url], ...(agent.send !== undefined ? { user_agent: agent.send } : {}), format }),
+			signal: requestSignal,
+		}, ["Authorization"]);
+		if (!response.ok) {
+			const errorText = redactCredential(describeError(await response.text()), apiKey).slice(0, 300);
+			throw new Error(`Grounder read error ${response.status}: ${errorText}${failureHint(response.status, Boolean(apiKey))}`);
+		}
+		let data: unknown;
+		try {
+			data = await response.json();
+		} catch (err) {
+			if (!(err instanceof SyntaxError)) throw err;
+			throw new Error("Grounder returned invalid JSON");
+		}
+		if (!isRecord(data) || !Array.isArray(data.results)) throw invalidResponse("expected results array");
+		const pages = isRecord(data.direct) && Array.isArray(data.direct.pages) ? data.direct.pages : [];
+		const asked = pages.find((page): page is Record<string, unknown> => isRecord(page) && typeof page.url === "string" && hostAndPath(page.url) === hostAndPath(url));
+		const matches = pageMatches(url, asked && typeof asked.final_url === "string" ? asked.final_url : null);
+		const why = unreadReason(data, matches);
+		if (why) throw new Error(`Grounder could not read ${url}: ${why}`);
+		// Highlights can come back as several parts of one page; they are joined in order.
+		const parts = (data.results as unknown[]).filter((result): result is Record<string, unknown> =>
+			isRecord(result) && matches(result.url, result.canonical_url) && typeof result.text === "string" && result.text.trim().length > 0);
+		const content = parts.map(part => (part.text as string).trim()).join("\n\n");
+		if (!content) throw new Error(`Grounder could not read ${url}: no text came back`);
+		activityMonitor.logComplete(activityId, response.status);
+		const title = parts.map(part => text(part.title)).find(Boolean) || (asked ? text(asked.title) : "");
+		return { url, title, content, error: null };
+	} catch (err) {
+		if (signal?.aborted) {
+			activityMonitor.logComplete(activityId, 0);
+			throw new Error("Aborted");
+		}
+		const message = timeoutSignal.aborted || (err instanceof Error && err.name === "TimeoutError")
+			? `Grounder read timed out after ${Math.round(timeoutMs / 1000)}s`
+			: redactCredential(errorMessage(err), apiKey);
+		activityMonitor.logError(activityId, message);
+		if (err instanceof GrounderConfigError) throw err;
+		throw new Error(message);
+	}
 }

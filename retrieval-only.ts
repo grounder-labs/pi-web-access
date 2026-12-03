@@ -34,7 +34,7 @@ export const FETCH_PROVIDER_KINDS = {
 	gemini: "model",
 	http: "retrieval", firecrawl: "retrieval", crawl4ai: "retrieval", jina: "retrieval", tinyfish: "retrieval",
 	querit: "retrieval", kagi: "retrieval", ollama: "retrieval", parallel: "retrieval", "parallel-mcp": "retrieval",
-	brightdata: "retrieval", deepseek: "retrieval", exa: "retrieval", tabstack: "retrieval",
+	brightdata: "retrieval", deepseek: "retrieval", exa: "retrieval", grounder: "retrieval", tabstack: "retrieval",
 } as const satisfies Record<FetchProvider, RouteKind>;
 
 // A configured endpoint is the operator's own service, so it counts as retrieval.

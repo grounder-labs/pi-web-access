@@ -16,6 +16,7 @@ import { extractWithParallelMcp } from "./parallel-mcp.ts";
 import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
 import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
 import { extractWithExa, hasExaApiKey } from "./exa.ts";
+import { extractWithGrounder, isGrounderConfigError } from "./grounder.ts";
 import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
 import { extractWithTabstack, isTabstackAvailable } from "./tabstack.ts";
 import { extractWithKagi, isKagiExtractAvailable } from "./kagi.ts";
@@ -73,12 +74,12 @@ function loadFetchTimeoutMs(): number {
 const NON_RECOVERABLE_ERRORS = ["Unsupported content type", "Response too large", "PDF extraction is disabled", "Image fetching is disabled", "fetchContent.curl command not found"];
 const MIN_USEFUL_CONTENT = 500;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-export const FETCH_PROVIDERS = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"] as const;
+export const FETCH_PROVIDERS = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "grounder", "tabstack"] as const;
 const REMOVED_FETCH_PROVIDERS = ["search1api", "specstream"];
 export type FetchProvider = typeof FETCH_PROVIDERS[number];
 type FetchRouting = { providers: FetchProvider[]; allowRemoteHostedProviders: boolean };
 const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
-const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "tabstack"]);
+const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>(["jina", "tinyfish", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek", "exa", "grounder", "tabstack"]);
 
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
 	const prefix = args[0];
@@ -891,6 +892,7 @@ export async function extractContent(
 	let brightdataError: string | null = null;
 	let deepseekError: string | null = null;
 	let exaError: string | null = null;
+	let grounderError: string | null = null;
 
 	if (remoteUrl && providerOrder[0] !== "http") {
 		const httpGateResult = await runHttpProvider();
@@ -1122,6 +1124,22 @@ export async function extractContent(
 			}
 			continue;
 		}
+
+		if (provider === "grounder") {
+			try {
+				const grounderResult = await extractWithGrounder(url, signal, {
+					timeoutMs: options?.timeoutMs,
+					...(options?.lookup ? { lookup: options.lookup } : {}),
+					...(options?.prompt ? { prompt: options.prompt } : {}),
+				});
+				return withDeclaredLinks(grounderResult);
+			} catch (err) {
+				if (isAbortError(err)) return abortedResult(url);
+				grounderError = errorMessage(err);
+				if (isConfigParseError(err) || isGrounderConfigError(err)) return parseErrorResult(grounderError);
+			}
+			continue;
+		}
 	}
 
 	if (signal?.aborted) return abortedResult(url);
@@ -1152,6 +1170,7 @@ export async function extractContent(
 		...(brightdataError ? [`Bright Data fallback failed: ${brightdataError}`] : []),
 		...(deepseekError ? [`DeepSeek fallback failed: ${deepseekError}`] : []),
 		...(exaError ? [`Exa fallback failed: ${exaError}`] : []),
+		...(grounderError ? [`Grounder fallback failed: ${grounderError}`] : []),
 		...(tabstackError ? [`Tabstack fallback failed: ${tabstackError}`] : []),
 		"",
 		"Fallback options:",
@@ -1166,6 +1185,7 @@ export async function extractContent(
 		`  • Set brightdataApiKey and brightdataUnlockerZone in ${WEB_SEARCH_CONFIG_PATH} or BRIGHTDATA_API_KEY and BRIGHTDATA_UNLOCKER_ZONE`,
 		`  • Set deepseekApiKey in ${WEB_SEARCH_CONFIG_PATH} or DEEPSEEK_API_KEY and add "deepseek" to fetchRouting.providers`,
 		`  • Set exaApiKey in ${WEB_SEARCH_CONFIG_PATH} or EXA_API_KEY and add "exa" to fetchRouting.providers`,
+		`  • Set grounderUserAgent in ${WEB_SEARCH_CONFIG_PATH} or GROUNDER_USER_AGENT and add "grounder" to fetchRouting.providers`,
 		`  • Set tabstackApiKey in ${WEB_SEARCH_CONFIG_PATH} or TABSTACK_API_KEY and add "tabstack" to fetchRouting.providers`,
 		// Gemini page fetching is a model route, so it is no way forward under the retrieval-only policy.
 		...(getRetrievalOnlyPolicy().enabled ? [] : [`  • Set GEMINI_API_KEY in ${WEB_SEARCH_CONFIG_PATH}`, `  • ${browserCookieAccessHintLine()}`]),

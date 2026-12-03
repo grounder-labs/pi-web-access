@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
-import { applyDomainFilter } from "./domain-filter-normalization.ts";
+import { applyDomainFilter, normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import { NO_LIST_REQUEST, recordSearch, usageContext } from "./grounder-answer.ts";
 import { CITE_REMINDER, citation, creditText, fallbackWhy, fromOf, headings, oneLine, providerName, TRIED_HEADING, triedNotUsed, WAYS, wayFrom, wayTimes } from "./grounder-display.ts";
@@ -212,6 +212,22 @@ function grounderHeaders(apiKey: string | null): Record<string, string> {
 	};
 }
 
+// Grounder answers 400 to a longer site.
+const MAX_SITE_CHARS = 253;
+
+/**
+ * The one site a domain filter names, sent as Grounder's `site` so Grounder finds the page on it: only when exactly one
+ * domain is included. Exclusions do not count, and the whole filter is still applied to the reply.
+ */
+function siteOf(domainFilter: readonly string[] | undefined): string | null {
+	const included = new Set((domainFilter ?? [])
+		.filter(raw => !raw.trim().startsWith("-"))
+		.map(raw => normalizeDomain(raw))
+		.filter((domain): domain is string => Boolean(domain)));
+	const [site] = included;
+	return included.size === 1 && site && site.length <= MAX_SITE_CHARS ? site : null;
+}
+
 // No key is needed, so the provider is always usable once it is named.
 export function isGrounderAvailable(): boolean {
 	return true;
@@ -231,6 +247,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const purpose = options.objective?.trim();
+	const site = siteOf(options.domainFilter);
 	const headers = grounderHeaders(apiKey);
 	// Usage context goes only with the person's own `true` for grounderShareUsageContext.
 	const context = loadConfig().grounderShareUsageContext === true ? usageContext(options.extensionContext) : null;
@@ -244,10 +261,10 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 		response = await fetchWithCredentialRedirects(resolveProviderApiUrl("grounder", GROUNDER_SEARCH_URL, loadConfig().grounderBaseUrl), {
 			method: "POST",
 			headers,
-			// The question, and the objective as `purpose` when there is one. Grounder returns at most 5 results and
-			// takes no count or recency, so numResults trims the reply here and the domain filter is applied to the
-			// returned addresses.
-			body: JSON.stringify({ query, ...(purpose ? { purpose } : {}), ...(context ? { context } : {}) }),
+			// The question, a one-site domain filter as `site`, and the objective as `purpose` when there is one.
+			// Grounder returns at most 5 results and takes no count or recency, so numResults trims the reply here and
+			// the whole domain filter is applied to the returned addresses.
+			body: JSON.stringify({ query, ...(site ? { site } : {}), ...(purpose ? { purpose } : {}), ...(context ? { context } : {}) }),
 			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 		}, ["Authorization"]);
 		if (!response.ok) {

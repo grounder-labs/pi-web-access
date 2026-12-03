@@ -448,3 +448,45 @@ test("Grounder appears in the Curator", async () => {
 	assert.match(page, />Grounder<\/button>/);
 	assert.match(page, /provider === "grounder"\) return "Grounder"/);
 });
+
+test("a domain filter that includes exactly one site sends it as Grounder's site; the whole filter still applies to the reply", async () => {
+	const output = await inHome({}, `
+		const bodies = [];
+		globalThis.fetch = async (_url, init) => {
+			bodies.push(JSON.parse(init.body));
+			return new Response(JSON.stringify({ results: [
+				{ title: "Blog", url: "https://blog.chromium.org/a", text: "Blog." },
+				{ title: "Ads", url: "https://ads.chromium.org/b", text: "Ads." },
+				{ title: "Other", url: "https://other.example/c", text: "Other." },
+			] }), { status: 200 });
+		};
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const kept = [];
+		for (const domainFilter of [
+			["Chromium.org"],
+			["https://chromium.org/path", "-ads.chromium.org"],
+			["chromium.org", "CHROMIUM.ORG"],
+			["chromium.org", "chromestatus.com"],
+			["-example.com"],
+			["-ads.chromium.org", "-other.example"],
+			[],
+			["not a domain"],
+		]) kept.push((await searchWithGrounder("X25519MLKEM768 Chrome 131", { domainFilter })).results.map(result => result.url));
+		console.log(JSON.stringify({ bodies, kept }));
+	`);
+	const query = "X25519MLKEM768 Chrome 131";
+	assert.deepEqual(output.bodies, [
+		{ query, site: "chromium.org" },
+		{ query, site: "chromium.org" },
+		{ query, site: "chromium.org" },
+		{ query },
+		{ query },
+		{ query },
+		{ query },
+		{ query },
+	]);
+	assert.deepEqual(output.kept[0], ["https://blog.chromium.org/a", "https://ads.chromium.org/b"]);
+	assert.deepEqual(output.kept[1], ["https://blog.chromium.org/a"]);
+	assert.deepEqual(output.kept[3], ["https://blog.chromium.org/a", "https://ads.chromium.org/b"]);
+	assert.deepEqual(output.kept[5], ["https://blog.chromium.org/a"]);
+});

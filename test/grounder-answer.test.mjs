@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { answerLists, citedPages, matchKey, promptHeadings } from "../grounder-answer.ts";
+import { Markdown } from "@earendil-works/pi-tui";
+
+import { answerLists, citedPages, gapBeforeLists, isAnswerLists, matchKey, promptHeadings } from "../grounder-answer.ts";
 
 const answerModuleUrl = new URL("../grounder-answer.ts", import.meta.url).href;
 const grounderModuleUrl = new URL("../grounder.ts", import.meta.url).href;
@@ -52,7 +54,7 @@ async function run(steps, config = {}) {
 					} else if (step.search) {
 						reply = step.search;
 						now = step.at ?? 0;
-						out.push((await searchWithGrounder(step.query ?? "q", step.noContext ? {} : { extensionContext: ctx })).answer);
+						out.push((await searchWithGrounder(step.query ?? "q", { ...(step.options ?? {}), ...(step.noContext ? {} : { extensionContext: ctx }) })).answer);
 					} else if (step.end) {
 						out.push(await handlers.message_end({ type: "message_end", message: step.end }, ctx) ?? null);
 					} else if (step.settled) {
@@ -83,7 +85,7 @@ test("an answer citing one result by link gets exactly that result's Sources lis
 		{ search: withCite(EVERY_MISS.answer) },
 		{ end: answer("Two says so, see [Two](https://b.example/two).") },
 	]);
-	assert.equal(appended(out[2]), "\n\n" + [
+	assert.equal(appended(out[2]), "\n" + [
 		"Sources, provider:",
 		"- [Two](https://b.example/two) (b.example) · via Exa",
 		"",
@@ -148,7 +150,7 @@ test("an answer that writes its own Sources list gets no lists and no read, not 
 		{ end: answer("It is so.\n\n**Sources:** [Two](https://b.example/two)") },
 	]);
 	assert.equal(out[2], null);
-	assert.equal(appended(out[5]), "\n\n" + ["Tried, not used:", ...EVERY_MISS.tried.map((line) => `- ${line}`)].join("\n"));
+	assert.equal(appended(out[5]), "\n" + ["Tried, not used:", ...EVERY_MISS.tried.map((line) => `- ${line}`)].join("\n"));
 });
 
 test("an address inside code is not a citation", async () => {
@@ -177,7 +179,7 @@ test("two searches in one prompt give each way's time over both, the time they r
 		{ search: providerSearch("https://two.example/", 1000, 400, "No source Grounder chose fits this question, so these results come from a web search."), at: 500 },
 		{ end: answer("[one](https://one.example/) and [two](https://two.example/)") },
 	]);
-	assert.equal(appended(out[3]), "\n\n" + [
+	assert.equal(appended(out[3]), "\n" + [
 		"Sources, provider (1.5 s):",
 		"- [Https://one.example/](https://one.example/) (one.example) · via Exa",
 		"- [Https://two.example/](https://two.example/) (two.example) · via Exa",
@@ -264,7 +266,7 @@ for (const one of DISPLAY.source_lists) {
 			{ end: answer(links ? `See ${links}.` : "Nothing fit.") },
 		]);
 		// A case whose recorded lists are empty adds nothing to the answer.
-		if (one.lists) assert.equal(appended(out[2]), `\n\n${one.lists}`);
+		if (one.lists) assert.equal(appended(out[2]), `\n${one.lists}`);
 		else assert.equal(out[2], null);
 	});
 }
@@ -297,4 +299,58 @@ test("only a web address is listed: a javascript: or data: result is neither a s
 	const text = "[Script](javascript:alert(1)) [Data](data:text/html,<b>x</b>) and https://ok.example/page";
 	assert.equal(answerLists(text, searchOf(results)), "Sources, Grounder direct:\n- [Ok](https://ok.example/page) (ok.example) · summary");
 	assert.equal(answerLists("Nothing cited.", searchOf(results)), "Tried, not used:\n- ok.example, Grounder direct: read, not cited");
+});
+
+// The theme pi's interactive mode passes Markdown, here leaving every style off so the lines are plain text.
+const PLAIN = Object.fromEntries(["heading", "link", "linkUrl", "code", "codeBlock", "codeBlockBorder", "quote", "quoteBorder", "hr", "listBullet", "bold", "italic", "strikethrough", "underline"].map((key) => [key, (text) => text]));
+/** A text block as pi's assistant message shows it: trimmed, as its own Markdown, through the extensions' transformer. */
+const shown = (text, transformer) => new Markdown(text.trim(), 0, 0, PLAIN, undefined, transformer ? { transform: (markdown, availableWidth) => transformer(markdown, { messageType: "assistant", isStreaming: false, availableWidth }) } : {})
+	.render(80).map((line) => line.trimEnd());
+
+test("on screen the lists are shown after a blank line, and the stored block starts with one line break", async () => {
+	const message = answer("Two says so, see [Two](https://b.example/two).");
+	const { out } = await run([
+		{ start: "q" },
+		{ search: withCite(EVERY_MISS.answer) },
+		{ end: message },
+	]);
+	const block = out[2].message.content.at(-1).text;
+	assert.ok(block.startsWith("\nSources, provider:\n"));
+	// Without the transformer pi shows the lists from their first line, right under the answer; with it, a blank line comes first.
+	assert.equal(shown(block)[0], "Sources, provider:");
+	assert.deepEqual(shown(block, gapBeforeLists).slice(0, 2), ["", "Sources, provider:"]);
+	// The answer's own blocks are left as they were.
+	assert.deepEqual(out[2].message.content.slice(0, -1), message.content);
+});
+
+test("the blank line goes only before this extension's lists, in a finished answer", () => {
+	const lists = "Sources, provider (3.6 s):\n- [A](https://a.example/) (a.example) · via Exa\n\nTried, not used:\n- b.example: closed to Grounder";
+	assert.ok(isAnswerLists(lists));
+	assert.ok(isAnswerLists("Tried, not used:\n- b.example: closed to Grounder"));
+	assert.equal(gapBeforeLists(lists, { messageType: "assistant", isStreaming: false }), `\n${lists}`);
+	assert.equal(gapBeforeLists(lists, { messageType: "assistant", isStreaming: true }), lists);
+	assert.equal(gapBeforeLists(lists, { messageType: "user", isStreaming: false }), lists);
+	for (const text of ["The answer.", "Sources, provider:\nSome prose under it.", "## Sources\n- [A](https://a.example/)", `Intro.\n\n${lists}`]) {
+		assert.ok(!isAnswerLists(text), text);
+		assert.equal(gapBeforeLists(text, { messageType: "assistant", isStreaming: false }), text);
+	}
+});
+
+test("the extension registers the gap with pi when pi offers markdown transformers, and works without them", async () => {
+	const { registerGrounderAnswerLists } = await import("../grounder-answer.ts");
+	const transformers = [];
+	registerGrounderAnswerLists({ on() {}, registerMarkdownTransformer: (transformer) => transformers.push(transformer) });
+	assert.deepEqual(transformers, [gapBeforeLists]);
+	assert.doesNotThrow(() => registerGrounderAnswerLists({ on() {} }));
+});
+
+test("a site goes in one body with the purpose and the usage context", async () => {
+	const { bodies } = await run([
+		{ start: "Is X25519MLKEM768 on by default?" },
+		{ search: withCite(EVERY_MISS.answer), options: { domainFilter: ["chromium.org", "-ads.chromium.org"], objective: "Find the launch post." } },
+	], { grounderShareUsageContext: true });
+	assert.deepEqual(Object.keys(bodies[0]), ["query", "site", "purpose", "context"]);
+	assert.equal(bodies[0].site, "chromium.org");
+	assert.equal(bodies[0].purpose, "Find the launch post.");
+	assert.deepEqual(Object.keys(bodies[0].context).sort(), ["agent", "prompt_content", "prompt_ref", "session_ref"]);
 });

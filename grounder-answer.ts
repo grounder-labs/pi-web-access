@@ -216,6 +216,19 @@ export function answerLists(text: string, searches: readonly RecordedSearch[]): 
 
 type Content = { type: string; text?: string };
 
+const LIST_HEADING = /^(?:Sources, (?:Grounder direct|provider|web fallback)(?: \([^)\n]*\))?:|Tried, not used:)$/;
+
+/** True for text that is only the lists this extension writes: headings, their lines, and blank lines between. */
+export function isAnswerLists(markdown: string): boolean {
+	const lines = markdown.trim().split("\n");
+	return LIST_HEADING.test(lines[0] ?? "") && lines.every(line => line === "" || LIST_HEADING.test(line) || line.startsWith("- "));
+}
+
+/** On screen, a blank line before the lists under an answer. */
+export function gapBeforeLists(markdown: string, context?: { messageType?: string; isStreaming?: boolean }): string {
+	return context?.messageType === "assistant" && !context.isStreaming && isAnswerLists(markdown) ? `\n${markdown}` : markdown;
+}
+
 /** Adds the boxes after a finished answer that made Grounder searches, as one more text block; the answer's own blocks are untouched. */
 export function registerGrounderAnswerLists(pi: ExtensionAPI): void {
 	pi.on("before_agent_start", (event, ctx) => {
@@ -236,8 +249,11 @@ export function registerGrounderAnswerLists(pi: ExtensionAPI): void {
 		if (!text.trim()) return;
 		const boxes = answerLists(text, searches);
 		if (!boxes) return;
-		return { message: { ...event.message, content: [...content, { type: "text", text: `\n\n${boxes}` }] } as typeof event.message };
+		return { message: { ...event.message, content: [...content, { type: "text", text: `\n${boxes}` }] } as typeof event.message };
 	});
+	// pi shows each text block of an answer trimmed, with no blank line between two of them, so the lists would run
+	// on from the answer's last line. A blank line is put back before them on screen only; the stored block is as written.
+	if (typeof pi.registerMarkdownTransformer === "function") pi.registerMarkdownTransformer(gapBeforeLists);
 	pi.on("agent_settled", (_event, ctx) => {
 		const state = prompts.get(sessionOf(ctx));
 		if (state) {

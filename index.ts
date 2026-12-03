@@ -65,6 +65,7 @@ import { isAnySearchAvailable } from "./anysearch.ts";
 import { isXaiSearchAvailable } from "./xai-search.ts";
 import { isMistralAvailable } from "./mistral-search.ts";
 import { isKimiSearchAvailable } from "./kimi-search.ts";
+import { registerGrounderAnswerLists } from "./grounder-answer.ts";
 import { isGrounderAvailable } from "./grounder.ts";
 import { isKeenableAvailable } from "./keenable.ts";
 import { isCeramicAvailable } from "./ceramic.ts";
@@ -1420,6 +1421,8 @@ export default function (pi: ExtensionAPI) {
 		void showUpgradeNotice(ctx).catch((error) => console.error("Failed to show the pi-web-access upgrade notice:", error));
 	});
 	pi.on("session_tree", async (_event, ctx) => { nestedSearchCallIds.clear(); startSession(ctx); });
+	// Grounder's Sources lists and "Tried, not used" under an answer that made Grounder searches.
+	registerGrounderAnswerLists(pi);
 
 	pi.on("session_shutdown", () => {
 		nestedSearchCallIds.clear();

@@ -3,7 +3,8 @@ import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { applyDomainFilter } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
-import { CITE_REMINDER, citation, fromOf, headings, providerName, TRIED_HEADING, triedNotUsed, WAYS, wayFrom } from "./grounder-display.ts";
+import { NO_LIST_REQUEST, recordSearch, usageContext } from "./grounder-answer.ts";
+import { CITE_REMINDER, citation, creditText, fallbackWhy, fromOf, headings, oneLine, providerName, TRIED_HEADING, triedNotUsed, WAYS, wayFrom, wayTimes } from "./grounder-display.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
@@ -28,6 +29,7 @@ interface WebSearchConfig {
 	grounderApiKey?: unknown;
 	grounderFormat?: unknown;
 	grounderUserAgent?: unknown;
+	grounderShareUsageContext?: unknown;
 }
 
 interface GrounderResult {
@@ -54,6 +56,8 @@ export interface GrounderSearchOptions extends SearchOptions {
 	includeContent?: boolean;
 	/** The goal the search serves, sent as Grounder's `purpose`. */
 	objective?: string;
+	/** The pi context of the tool call, when there is one: its session, model and prompt. */
+	extensionContext?: unknown;
 }
 
 /** One mapped result, with the page text and date kept until the reply is built. */
@@ -68,6 +72,8 @@ interface MappedResult {
 	citeDate: string | null;
 	/** Where the result came from, which puts it under its Sources heading. */
 	from: string;
+	/** The credit the source's terms ask for, or "". */
+	credit: string;
 }
 
 let cachedConfig: WebSearchConfig | null = null;
@@ -133,6 +139,16 @@ function displayBody(envelope: Record<string, unknown>): DisplayBody {
 	};
 }
 
+/** The credit a result's licence asks for, as one line, or "". */
+function creditOf(entry: GrounderResult): string {
+	const provenance = isRecord(entry.provenance) ? entry.provenance : {};
+	const licence = isRecord(provenance.licence) ? provenance.licence : {};
+	const credit = oneLine(licence.credit);
+	if (!credit) return "";
+	const name = oneLine(licence.name);
+	return creditText({ credit, ...(name ? { name } : {}) });
+}
+
 function fromOfEntry(entry: GrounderResult, body: DisplayBody): string {
 	const provenance = isRecord(entry.provenance) ? entry.provenance : {};
 	return fromOf({ provenance: { provider: textOrNull(provenance.provider), topic: textOrNull(provenance.topic) } }, providerName, body.direct?.format);
@@ -144,6 +160,7 @@ function answerEntry(result: MappedResult): string {
 		formatSearchResultsAsAnswer([result]),
 		...(result.publishedDate ? [`Published: ${result.publishedDate}`] : []),
 		`Cite as: ${citation({ title: result.citeTitle, url: result.url, published_date: result.citeDate })}`,
+		...(result.credit ? [`Credit: ${result.credit}`] : []),
 		...(result.from ? [`From: ${result.from}`] : []),
 	].join("\n");
 }
@@ -152,7 +169,7 @@ function answerEntry(result: MappedResult): string {
  * The answer text: the results under the Sources heading of the way each came, then "Tried, not used" when the
  * reply gives lines for it, then the sentence that asks the model to cite each result it uses.
  */
-function buildAnswer(kept: readonly MappedResult[], body: DisplayBody): string {
+function buildAnswer(kept: readonly MappedResult[], body: DisplayBody, askNoList = false): string {
 	const heads = headings(body);
 	const blocks = WAYS.flatMap(way => {
 		const entries = kept.filter(result => wayFrom(result.from) === way).map(answerEntry);
@@ -160,7 +177,7 @@ function buildAnswer(kept: readonly MappedResult[], body: DisplayBody): string {
 	});
 	const tried = triedNotUsed(body, providerName);
 	if (tried.length) blocks.push([TRIED_HEADING, ...tried.map(line => `- ${line}`)].join("\n"));
-	if (kept.length) blocks.push(text(body.citation_request) || CITE_REMINDER);
+	if (kept.length) blocks.push(`${text(body.citation_request) || CITE_REMINDER}${askNoList ? ` ${NO_LIST_REQUEST}` : ""}`);
 	return blocks.join("\n\n");
 }
 
@@ -215,6 +232,9 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const purpose = options.objective?.trim();
 	const headers = grounderHeaders(apiKey);
+	// Usage context goes only with the person's own `true` for grounderShareUsageContext.
+	const context = loadConfig().grounderShareUsageContext === true ? usageContext(options.extensionContext) : null;
+	const startedAt = Date.now();
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const timeoutSignal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	let response: Response;
@@ -227,7 +247,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 			// The question, and the objective as `purpose` when there is one. Grounder returns at most 5 results and
 			// takes no count or recency, so numResults trims the reply here and the domain filter is applied to the
 			// returned addresses.
-			body: JSON.stringify({ query, ...(purpose ? { purpose } : {}) }),
+			body: JSON.stringify({ query, ...(purpose ? { purpose } : {}), ...(context ? { context } : {}) }),
 			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 		}, ["Authorization"]);
 		if (!response.ok) {
@@ -283,13 +303,21 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 			citeTitle: typeof entry.title === "string" ? entry.title : "",
 			citeDate: typeof entry.published_date === "string" && entry.published_date.trim() ? entry.published_date.trim() : null,
 			from: fromOfEntry(entry, body),
+			credit: creditOf(entry),
 		});
 	}
 	const kept = applyDomainFilter(mapped, options.domainFilter)
 		.slice(0, numResults)
 		.map((result, index) => ({ ...result, title: result.title || `Source ${index + 1}` }));
 	const results: SearchResponse["results"] = kept.map(({ title, url, snippet }) => ({ title, url, snippet }));
-	const answer = buildAnswer(kept, body);
+	const askNoList = recordSearch(options.extensionContext, {
+		from: startedAt,
+		ways: wayTimes(body),
+		why: fallbackWhy(body.note),
+		tried: triedNotUsed(body, providerName),
+		results: kept.map(result => ({ url: result.url, title: result.citeTitle, date: result.citeDate, from: result.from })),
+	});
+	const answer = buildAnswer(kept, body, askNoList);
 	const searchResponse: SearchResponse = { answer, results };
 	if (options.includeContent) {
 		const inlineContent = mapInlineContent(kept);

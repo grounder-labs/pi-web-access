@@ -183,6 +183,11 @@ export function citation(r: { title: string; url: string; published_date?: Maybe
 	return `${linked}${about.length ? ` (${about.join(", ")})` : ""}`;
 }
 
+/** The credit a source's terms ask for, under its citation line: the credit, and the licence's name when the credit does not name it. */
+export function creditText(licence: { credit: string; name?: string }): string {
+	return `${licence.credit}${licence.name && !licence.credit.includes(licence.name) ? ` (${licence.name})` : ""}`;
+}
+
 // ---- Server names ----
 
 /** The servers whose name is not their id capitalized, as Grounder's published Hermes plugin names them. */

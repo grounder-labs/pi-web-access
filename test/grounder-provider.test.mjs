@@ -12,6 +12,7 @@ const coreModuleUrl = new URL("../web-tool-core.ts", import.meta.url).href;
 
 // A saved Grounder search response, cut down from the `search.answer` fixture of Grounder's own API tests
 // to the fields this provider and its callers use.
+const CITE_REQUEST = 'Cite every result your answer uses by its "Cite as" line (its title linked, then its site and its date), in this answer and in every later one in this chat, not only the first.';
 const ANSWER = {
 	query: "When was the main building finished?",
 	results: [
@@ -19,13 +20,19 @@ const ANSWER = {
 			id: "-", url: "https://source.example/building", domain: "source.example", canonical_url: "source.example/building",
 			title: "The main building", text: "The building was finished in 1935.", score: 1, rank: 1,
 			published_date: "2026-01-02", fetched: { at: null, live: false },
+			provenance: { provider: "exa", topic: "source.example", source: "source.example" },
 		},
 		{
 			id: "-", url: "https://source.example/history", domain: "source.example", canonical_url: "source.example/history",
 			title: "A history of the building", text: "Construction began in 1931.", score: 0.5, rank: 2,
 			fetched: { at: null, live: false },
+			provenance: { provider: "exa", topic: "source.example", source: "source.example" },
 		},
 	],
+	topics: [{ id: "-", source: "source.example", server: "exa", reached: "provider", status: "ok", result_count: 2 }],
+	routing: { policy: "ranked", calls: [], mode: "grounder-provider" },
+	usage: { latency_ms: 0, steps: [], cached: false },
+	citation_request: CITE_REQUEST,
 };
 
 const ERROR_BODIES = {
@@ -88,8 +95,12 @@ test("Grounder sends exactly the question, with no key, and maps the saved respo
 	]);
 	assert.equal(
 		output.result.answer,
-		"The building was finished in 1935.\nSource: The main building (https://source.example/building)\nPublished: 2026-01-02\n\n"
-			+ "Construction began in 1931.\nSource: A history of the building (https://source.example/history)",
+		"Sources, provider:\n"
+			+ "The building was finished in 1935.\nSource: The main building (https://source.example/building)\nPublished: 2026-01-02\n"
+			+ "Cite as: [The main building](https://source.example/building) (source.example, Jan 2, 2026)\nFrom: Exa\n\n"
+			+ "Construction began in 1931.\nSource: A history of the building (https://source.example/history)\n"
+			+ "Cite as: [A history of the building](https://source.example/history) (source.example)\nFrom: Exa\n\n"
+			+ CITE_REQUEST,
 	);
 });
 
@@ -220,11 +231,12 @@ test("Grounder shows each result's published date after its source line, and non
 		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
 		console.log(JSON.stringify(await searchWithGrounder("q")));
 	`);
-	assert.equal(output.answer, [
-		"Dated text.\nSource: Dated (https://source.example/dated)\nPublished: 2026-01-02",
-		"Stamped text.\nSource: Timestamped (https://source.example/stamped)\nPublished: 2025-11-30",
-		"Undated text.\nSource: Undated (https://source.example/undated)",
-		"Blank text.\nSource: Blank date (https://source.example/blank)",
+	assert.equal(output.answer, "Sources, provider:\n" + [
+		"Dated text.\nSource: Dated (https://source.example/dated)\nPublished: 2026-01-02\nCite as: [Dated](https://source.example/dated) (source.example, Jan 2, 2026)",
+		"Stamped text.\nSource: Timestamped (https://source.example/stamped)\nPublished: 2025-11-30\nCite as: [Timestamped](https://source.example/stamped) (source.example, Nov 30, 2025)",
+		"Undated text.\nSource: Undated (https://source.example/undated)\nCite as: [Undated](https://source.example/undated) (source.example)",
+		"Blank text.\nSource: Blank date (https://source.example/blank)\nCite as: [Blank date](https://source.example/blank) (source.example)",
+		CITE_REQUEST,
 	].join("\n\n"));
 	for (const result of output.results) assert.deepEqual(Object.keys(result), ["title", "url", "snippet"]);
 });

@@ -1,0 +1,606 @@
+{
+ "copied_from": "grounder-labs/grounder-hermes-plugin, tests/api_shapes.json, display (commit 663f858)",
+ "display": {
+  "about": "Written by workers/router/test/surface-parity.test.ts from lib/searched-with.ts and the MCP citation; never by hand. tests/test_server_shapes.py replays each case through the plugin, which must say the same.",
+  "headings": [
+   {
+    "name": "provider, its sources and licence check",
+    "answer": {
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "usage": {
+      "steps": [
+       {
+        "step": "choose",
+        "latency_ms": 340
+       },
+       {
+        "step": "sources",
+        "latency_ms": 1036
+       },
+       {
+        "step": "licence",
+        "latency_ms": 120
+       },
+       {
+        "step": "answer",
+        "latency_ms": 36
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (1.2 s):",
+     "web": "Sources, web fallback:"
+    }
+   },
+   {
+    "name": "Grounder direct, the sources that found the pages with the pick and read",
+    "answer": {
+     "routing": {
+      "mode": "grounder-direct"
+     },
+     "usage": {
+      "steps": [
+       {
+        "step": "sources",
+        "latency_ms": 800
+       },
+       {
+        "step": "pages",
+        "latency_ms": 200
+       },
+       {
+        "step": "read",
+        "latency_ms": 1250
+       },
+       {
+        "step": "unknown",
+        "latency_ms": 5
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct (2.3 s):",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    }
+   },
+   {
+    "name": "web fallback, low_score",
+    "answer": {
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "note": "The sources Grounder chose for this kind of question did not hold the answer, so these results come from a web search.",
+     "usage": {
+      "steps": [
+       {
+        "step": "choose",
+        "latency_ms": 450
+       },
+       {
+        "step": "sources",
+        "latency_ms": 999
+       },
+       {
+        "step": "web",
+        "latency_ms": 2450
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (999 ms):",
+     "web": "Sources, web fallback (2.5 s, sources missed the answer):"
+    }
+   },
+   {
+    "name": "web fallback, no_results",
+    "answer": {
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "note": "The sources Grounder chose for this kind of question returned nothing, so these results come from a web search.",
+     "usage": {
+      "steps": [
+       {
+        "step": "choose",
+        "latency_ms": 450
+       },
+       {
+        "step": "sources",
+        "latency_ms": 999
+       },
+       {
+        "step": "web",
+        "latency_ms": 2450
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (999 ms):",
+     "web": "Sources, web fallback (2.5 s, sources found nothing):"
+    }
+   },
+   {
+    "name": "web fallback, no_site",
+    "answer": {
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "note": "No source Grounder chose fits this question, so these results come from a web search.",
+     "usage": {
+      "steps": [
+       {
+        "step": "choose",
+        "latency_ms": 450
+       },
+       {
+        "step": "sources",
+        "latency_ms": 999
+       },
+       {
+        "step": "web",
+        "latency_ms": 2450
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (999 ms):",
+     "web": "Sources, web fallback (2.5 s, no source fits):"
+    }
+   },
+   {
+    "name": "web fallback, all_failed",
+    "answer": {
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "note": "The sources Grounder chose for this kind of question could not be reached, so these results come from a web search.",
+     "usage": {
+      "steps": [
+       {
+        "step": "choose",
+        "latency_ms": 450
+       },
+       {
+        "step": "sources",
+        "latency_ms": 999
+       },
+       {
+        "step": "web",
+        "latency_ms": 2450
+       }
+      ]
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (999 ms):",
+     "web": "Sources, web fallback (2.5 s, sources unreachable):"
+    }
+   },
+   {
+    "name": "no steps, no note",
+    "answer": {
+     "routing": {},
+     "usage": {
+      "latency_ms": 0
+     }
+    },
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    }
+   }
+  ],
+  "source_lists": [
+   {
+    "name": "direct and two providers, every kind of miss",
+    "answer": {
+     "results": [
+      {
+       "title": "One",
+       "url": "https://a.example/one",
+       "published_date": "2026-11-30",
+       "provenance": {
+        "provider": "grounder-direct"
+       }
+      },
+      {
+       "title": "Two",
+       "url": "https://b.example/two",
+       "published_date": null,
+       "provenance": {
+        "provider": "exa"
+       }
+      },
+      {
+       "title": "",
+       "url": "https://www.c.example/three",
+       "published_date": null,
+       "provenance": {
+        "provider": "you"
+       }
+      }
+     ],
+     "topics": [
+      {
+       "id": "a",
+       "source": "a.example",
+       "server": "exa",
+       "reached": "direct",
+       "status": "ok"
+      },
+      {
+       "id": "b",
+       "source": "b.example",
+       "server": "exa",
+       "reached": "provider",
+       "status": "ok"
+      },
+      {
+       "id": "d",
+       "source": "d.example",
+       "server": "exa",
+       "reached": "provider",
+       "status": "empty"
+      },
+      {
+       "id": "e",
+       "source": "e.example",
+       "server": "you",
+       "reached": "provider",
+       "status": "failed",
+       "error_code": "timeout"
+      },
+      {
+       "id": "f",
+       "source": "f.example",
+       "server": "exa",
+       "reached": "provider",
+       "status": "failed",
+       "error_code": "spend_cap"
+      },
+      {
+       "id": "g",
+       "source": "g.example",
+       "server": "exa",
+       "reached": "direct",
+       "status": "empty"
+      },
+      {
+       "id": "h",
+       "source": "h.example",
+       "server": "exa",
+       "reached": "none",
+       "status": "ok"
+      },
+      {
+       "id": "w",
+       "server": "exa",
+       "reached": "provider",
+       "status": "empty"
+      },
+      {
+       "id": "k",
+       "source": "k.example",
+       "server": "exa",
+       "reached": "direct",
+       "status": "failed"
+      }
+     ],
+     "direct": {
+      "pages": [
+       {
+        "url": "https://a.example/one",
+        "status": "read",
+        "reason": null,
+        "check": null,
+        "topic": "a"
+       },
+       {
+        "url": "https://www.a.example/js",
+        "status": "not_read",
+        "reason": "needs_javascript",
+        "check": null,
+        "topic": "a"
+       },
+       {
+        "url": "https://g.example/x",
+        "status": "not_read",
+        "reason": "licence",
+        "check": "robots-rules",
+        "topic": "g"
+       },
+       {
+        "url": "https://g.example/y",
+        "status": "not_read",
+        "reason": "licence",
+        "check": "robots-rules",
+        "topic": "g"
+       },
+       {
+        "url": "https://n.example/z",
+        "status": "not_read",
+        "reason": "something_new",
+        "check": null
+       },
+       {
+        "url": "https://p.example/t",
+        "status": "not_read",
+        "reason": "licence",
+        "check": "tdmrep"
+       },
+       {
+        "url": "https://www.q.example/u",
+        "status": "not_read",
+        "reason": "licence",
+        "check": "robots-refused"
+       }
+      ],
+      "format": "summary"
+     },
+     "usage": {
+      "steps": [
+       {
+        "step": "sources",
+        "latency_ms": 700
+       },
+       {
+        "step": "read",
+        "latency_ms": 4100
+       }
+      ]
+     },
+     "routing": {
+      "mode": "grounder-direct"
+     },
+     "closed": [
+      {
+       "site": "nytimes.com",
+       "reason": "Its owner allows none of the ways Grounder reaches a site."
+      }
+     ]
+    },
+    "from": [
+     "Grounder direct · summary",
+     "Exa",
+     "You.com"
+    ],
+    "tried": [
+     "g.example, Grounder direct: dropped, its robots rules refuse it",
+     "q.example, Grounder direct: dropped, its site refuses readers",
+     "h.example, Grounder direct: not tried, no way in",
+     "nytimes.com: closed to Grounder"
+    ],
+    "headings": {
+     "direct": "Sources, Grounder direct (4.8 s):",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    },
+    "lists": "Sources, Grounder direct (4.8 s):\n- [One](https://a.example/one) (a.example, Nov 30, 2026) · summary\n\nSources, provider:\n- [Two](https://b.example/two) (b.example) · via Exa\n- [c.example](https://www.c.example/three) · via You.com\n\nTried, not used:\n- g.example, Grounder direct: dropped, its robots rules refuse it\n- q.example, Grounder direct: dropped, its site refuses readers\n- h.example, Grounder direct: not tried, no way in\n- nytimes.com: closed to Grounder"
+   },
+   {
+    "name": "the web fallback answered, a closed site dropped",
+    "answer": {
+     "note": "The sources Grounder chose for this kind of question did not hold the answer, so these results come from a web search.",
+     "routing": {
+      "mode": "grounder-provider"
+     },
+     "usage": {
+      "steps": [
+       {
+        "step": "sources",
+        "latency_ms": 900
+       },
+       {
+        "step": "web",
+        "latency_ms": 2500
+       }
+      ]
+     },
+     "results": [
+      {
+       "title": "Meninges",
+       "url": "https://www.britannica.com/science/meninges",
+       "published_date": null,
+       "provenance": {
+        "provider": "tinyfish",
+        "topic": "web"
+       }
+      }
+     ],
+     "topics": [
+      {
+       "id": "web",
+       "source": "",
+       "server": "tinyfish",
+       "reached": "provider",
+       "status": "ok",
+       "dropped": [
+        {
+         "site": "reddit.com",
+         "signal": "robots-rules"
+        },
+        {
+         "site": "quora.com",
+         "signal": "stop-list"
+        }
+       ]
+      }
+     ]
+    },
+    "from": [
+     "web fallback · TinyFish"
+    ],
+    "tried": [
+     "reddit.com, web fallback: dropped, its robots rules refuse it",
+     "quora.com, web fallback: dropped, it is on Grounder's stop list"
+    ],
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider (900 ms):",
+     "web": "Sources, web fallback (2.5 s, sources missed the answer):"
+    },
+    "lists": "Sources, web fallback (2.5 s, sources missed the answer):\n- [Meninges](https://www.britannica.com/science/meninges) (britannica.com) · via TinyFish\n\nTried, not used:\n- reddit.com, web fallback: dropped, its robots rules refuse it\n- quora.com, web fallback: dropped, it is on Grounder's stop list"
+   },
+   {
+    "name": "the web fallback found only closed sites",
+    "answer": {
+     "results": [
+      {
+       "title": "Two",
+       "url": "https://b.example/two",
+       "published_date": null,
+       "provenance": {
+        "provider": "exa"
+       }
+      }
+     ],
+     "topics": [
+      {
+       "id": "b",
+       "source": "b.example",
+       "server": "exa",
+       "reached": "provider",
+       "status": "ok"
+      },
+      {
+       "id": "web",
+       "source": "",
+       "server": "tinyfish",
+       "reached": "provider",
+       "status": "empty",
+       "dropped": [
+        {
+         "site": "reddit.com",
+         "signal": "content-signal"
+        },
+        {
+         "site": "pinterest.com",
+         "signal": "edge"
+        }
+       ]
+      }
+     ]
+    },
+    "from": [
+     "Exa"
+    ],
+    "tried": [
+     "Web fallback, TinyFish: found nothing open, results from 2 closed sites",
+     "reddit.com, web fallback: dropped, its content signals refuse it",
+     "pinterest.com, web fallback: dropped, its site refuses readers"
+    ],
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    },
+    "lists": "Sources, provider:\n- [Two](https://b.example/two) (b.example) · via Exa\n\nTried, not used:\n- Web fallback, TinyFish: found nothing open, results from 2 closed sites\n- reddit.com, web fallback: dropped, its content signals refuse it\n- pinterest.com, web fallback: dropped, its site refuses readers"
+   },
+   {
+    "name": "provider only, nothing missed",
+    "answer": {
+     "results": [
+      {
+       "title": "Two",
+       "url": "https://b.example/two",
+       "published_date": "2026-01-02",
+       "provenance": {
+        "provider": "exa"
+       }
+      }
+     ],
+     "topics": [
+      {
+       "id": "b",
+       "source": "b.example",
+       "server": "exa",
+       "reached": "provider",
+       "status": "ok"
+      }
+     ]
+    },
+    "from": [
+     "Exa"
+    ],
+    "tried": [],
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    },
+    "lists": "Sources, provider:\n- [Two](https://b.example/two) (b.example, Jan 2, 2026) · via Exa"
+   },
+   {
+    "name": "nothing used, only misses",
+    "answer": {
+     "results": [],
+     "topics": [
+      {
+       "id": "d",
+       "source": "d.example",
+       "server": "tavily",
+       "reached": "provider",
+       "status": "failed"
+      }
+     ]
+    },
+    "from": [],
+    "tried": [],
+    "headings": {
+     "direct": "Sources, Grounder direct:",
+     "provider": "Sources, provider:",
+     "web": "Sources, web fallback:"
+    },
+    "lists": ""
+   }
+  ],
+  "citations": [
+   {
+    "result": {
+     "title": "negligence",
+     "url": "https://www.law.cornell.edu/wex/negligence",
+     "published_date": "2026-10-12"
+    },
+    "citation": "[Negligence](https://www.law.cornell.edu/wex/negligence) (law.cornell.edu, Oct 12, 2026)"
+   },
+   {
+    "result": {
+     "title": "A page",
+     "url": "https://example.com/a",
+     "published_date": "2026-11-21T23:30:00Z"
+    },
+    "citation": "[A page](https://example.com/a) (example.com, Nov 21, 2026)"
+   },
+   {
+    "result": {
+     "title": "",
+     "url": "https://www.example.org/b",
+     "published_date": null
+    },
+    "citation": "[example.org](https://www.example.org/b)"
+   },
+   {
+    "result": {
+     "title": "No date",
+     "url": "https://example.net/c",
+     "published_date": null
+    },
+    "citation": "[No date](https://example.net/c) (example.net)"
+   }
+  ]
+ }
+}

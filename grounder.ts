@@ -3,6 +3,7 @@ import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { applyDomainFilter } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
+import { CITE_REMINDER, citation, fromOf, headings, providerName, TRIED_HEADING, triedNotUsed, WAYS, wayFrom } from "./grounder-display.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
@@ -34,6 +35,18 @@ interface GrounderResult {
 	url?: unknown;
 	text?: unknown;
 	published_date?: unknown;
+	provenance?: unknown;
+}
+
+/** The parts of a search's reply the display reads, each kept only when it has the expected shape. */
+interface DisplayBody {
+	routing?: { mode?: string | null };
+	usage?: { steps?: unknown };
+	note?: unknown;
+	topics?: Array<Record<string, never>>;
+	direct?: { format?: string | null; pages?: Array<Record<string, never>> };
+	closed?: Array<Record<string, never>>;
+	citation_request?: unknown;
 }
 
 export interface GrounderSearchOptions extends SearchOptions {
@@ -50,6 +63,11 @@ interface MappedResult {
 	snippet: string;
 	content: string;
 	publishedDate: string | null;
+	/** The title and date as Grounder sent them, for the citation. */
+	citeTitle: string;
+	citeDate: string | null;
+	/** Where the result came from, which puts it under its Sources heading. */
+	from: string;
 }
 
 let cachedConfig: WebSearchConfig | null = null;
@@ -91,11 +109,59 @@ function invalidResponse(message: string): Error {
 	return new Error(`Grounder returned invalid response: ${message}`);
 }
 
-function parseResponse(value: unknown): GrounderResult[] {
+function parseResponse(value: unknown): { entries: GrounderResult[]; body: DisplayBody } {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
 	const envelope = value as Record<string, unknown>;
 	if (!Array.isArray(envelope.results)) throw invalidResponse("expected results array");
-	return envelope.results as GrounderResult[];
+	return { entries: envelope.results as GrounderResult[], body: displayBody(envelope) };
+}
+
+const records = (value: unknown): Array<Record<string, never>> | undefined =>
+	Array.isArray(value) ? value.filter(isRecord) as Array<Record<string, never>> : undefined;
+const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+function displayBody(envelope: Record<string, unknown>): DisplayBody {
+	const direct = isRecord(envelope.direct) ? envelope.direct : null;
+	return {
+		...(isRecord(envelope.routing) ? { routing: { mode: textOrNull(envelope.routing.mode) } } : {}),
+		...(isRecord(envelope.usage) ? { usage: { steps: envelope.usage.steps } } : {}),
+		note: envelope.note,
+		...(records(envelope.topics) ? { topics: records(envelope.topics) } : {}),
+		...(direct ? { direct: { format: textOrNull(direct.format), ...(records(direct.pages) ? { pages: records(direct.pages) } : {}) } } : {}),
+		...(records(envelope.closed) ? { closed: records(envelope.closed) } : {}),
+		citation_request: envelope.citation_request,
+	};
+}
+
+function fromOfEntry(entry: GrounderResult, body: DisplayBody): string {
+	const provenance = isRecord(entry.provenance) ? entry.provenance : {};
+	return fromOf({ provenance: { provider: textOrNull(provenance.provider), topic: textOrNull(provenance.topic) } }, providerName, body.direct?.format);
+}
+
+/** One result in the answer: its text and source line, its date, how to cite it, and where it came from. */
+function answerEntry(result: MappedResult): string {
+	return [
+		formatSearchResultsAsAnswer([result]),
+		...(result.publishedDate ? [`Published: ${result.publishedDate}`] : []),
+		`Cite as: ${citation({ title: result.citeTitle, url: result.url, published_date: result.citeDate })}`,
+		...(result.from ? [`From: ${result.from}`] : []),
+	].join("\n");
+}
+
+/**
+ * The answer text: the results under the Sources heading of the way each came, then "Tried, not used" when the
+ * reply gives lines for it, then the sentence that asks the model to cite each result it uses.
+ */
+function buildAnswer(kept: readonly MappedResult[], body: DisplayBody): string {
+	const heads = headings(body);
+	const blocks = WAYS.flatMap(way => {
+		const entries = kept.filter(result => wayFrom(result.from) === way).map(answerEntry);
+		return entries.length ? [`${heads[way]}\n${entries.join("\n\n")}`] : [];
+	});
+	const tried = triedNotUsed(body, providerName);
+	if (tried.length) blocks.push([TRIED_HEADING, ...tried.map(line => `- ${line}`)].join("\n"));
+	if (kept.length) blocks.push(text(body.citation_request) || CITE_REMINDER);
+	return blocks.join("\n\n");
 }
 
 /** Grounder's error envelope is `{ error: { code, message } }`; anything else is quoted as plain text. */
@@ -153,6 +219,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 	const timeoutSignal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	let response: Response;
 	let entries: GrounderResult[];
+	let body: DisplayBody;
 	try {
 		response = await fetchWithCredentialRedirects(resolveProviderApiUrl("grounder", GROUNDER_SEARCH_URL, loadConfig().grounderBaseUrl), {
 			method: "POST",
@@ -175,7 +242,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 			if (!(err instanceof SyntaxError)) throw err;
 			throw new Error("Grounder returned invalid JSON");
 		}
-		entries = parseResponse(rawData);
+		({ entries, body } = parseResponse(rawData));
 	} catch (err) {
 		if (options.signal?.aborted) {
 			activityMonitor.logComplete(activityId, 0);
@@ -213,16 +280,16 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 			publishedDate: typeof entry.published_date === "string" && entry.published_date.trim()
 				? entry.published_date.trim().slice(0, 10)
 				: null,
+			citeTitle: typeof entry.title === "string" ? entry.title : "",
+			citeDate: typeof entry.published_date === "string" && entry.published_date.trim() ? entry.published_date.trim() : null,
+			from: fromOfEntry(entry, body),
 		});
 	}
 	const kept = applyDomainFilter(mapped, options.domainFilter)
 		.slice(0, numResults)
 		.map((result, index) => ({ ...result, title: result.title || `Source ${index + 1}` }));
 	const results: SearchResponse["results"] = kept.map(({ title, url, snippet }) => ({ title, url, snippet }));
-	// A result's date follows its source line in the shared `Published:` form.
-	const answer = kept
-		.map(result => formatSearchResultsAsAnswer([result]) + (result.publishedDate ? `\nPublished: ${result.publishedDate}` : ""))
-		.join("\n\n");
+	const answer = buildAnswer(kept, body);
 	const searchResponse: SearchResponse = { answer, results };
 	if (options.includeContent) {
 		const inlineContent = mapInlineContent(kept);

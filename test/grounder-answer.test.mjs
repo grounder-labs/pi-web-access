@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { promptHeadings } from "../grounder-answer.ts";
+import { answerLists, citedPages, matchKey, promptHeadings } from "../grounder-answer.ts";
 
 const answerModuleUrl = new URL("../grounder-answer.ts", import.meta.url).href;
 const grounderModuleUrl = new URL("../grounder.ts", import.meta.url).href;
@@ -268,3 +268,33 @@ for (const one of DISPLAY.source_lists) {
 		else assert.equal(out[2], null);
 	});
 }
+
+const searchOf = (results) => [{ from: 0, ways: { direct: 0, provider: 0, web: 0 }, why: "", tried: [], results }];
+const MERCURY = { url: "https://en.wikipedia.org/wiki/Mercury_(planet)", title: "Mercury (planet)", date: null, from: "Wikipedia" };
+
+test("an address with parentheses counts as cited, written plain, before a full stop or percent-encoded", () => {
+	for (const text of [
+		"See [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)).",
+		"See https://en.wikipedia.org/wiki/Mercury_(planet).",
+		"See [Mercury](https://en.wikipedia.org/wiki/Mercury_%28planet%29)",
+	]) {
+		assert.ok(citedPages(text).has(matchKey(MERCURY.url)), text);
+		assert.equal(answerLists(text, searchOf([MERCURY])), "Sources, provider:\n- [Mercury (planet)](https://en.wikipedia.org/wiki/Mercury_%28planet%29) (en.wikipedia.org) · via Wikipedia");
+	}
+	assert.deepEqual([...citedPages("[x](https://a.example/p)")], ["a.example/p"]);
+	assert.deepEqual([...citedPages("(see https://a.example/p)")], ["a.example/p"]);
+	// A malformed escape stays as written, on both sides.
+	assert.equal(matchKey("https://a.example/100%zz"), "a.example/100%zz");
+});
+
+test("only a web address is listed: a javascript: or data: result is neither a source nor read, not cited", () => {
+	const direct = "Grounder direct · summary";
+	const results = [
+		{ url: "javascript:alert(1)", title: "Script", date: null, from: "Exa" },
+		{ url: "data:text/html,<b>x</b>", title: "Data", date: null, from: direct },
+		{ url: "https://ok.example/page", title: "Ok", date: null, from: direct },
+	];
+	const text = "[Script](javascript:alert(1)) [Data](data:text/html,<b>x</b>) and https://ok.example/page";
+	assert.equal(answerLists(text, searchOf(results)), "Sources, Grounder direct:\n- [Ok](https://ok.example/page) (ok.example) · summary");
+	assert.equal(answerLists("Nothing cited.", searchOf(results)), "Tried, not used:\n- ok.example, Grounder direct: read, not cited");
+});

@@ -139,6 +139,43 @@ export function pageKey(url: string): string {
 	return query ? `${host}${path}?${query.split("&").sort().join("&")}` : `${host}${path}`;
 }
 
+/** Each run of percent escapes decoded, a malformed one left as written. */
+function decoded(text: string): string {
+	return text.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+		try {
+			return decodeURIComponent(escapes);
+		} catch {
+			return escapes;
+		}
+	});
+}
+
+/** The key a cited address is matched on: the page key with its path percent-decoded, so `%28` and `(` are one address. */
+export function matchKey(url: string): string {
+	const key = pageKey(url);
+	// A key is host, then path, then `?` and query; a host holds neither `/` nor `?`.
+	const queryAt = key.indexOf("?") < 0 ? key.length : key.indexOf("?");
+	const pathAt = key.indexOf("/") < 0 || key.indexOf("/") > queryAt ? queryAt : key.indexOf("/");
+	return `${key.slice(0, pathAt)}${decoded(key.slice(pathAt, queryAt))}${key.slice(queryAt)}`;
+}
+
+/** Only an http(s) address with a host is listed, as Hermes's plugin lists them. */
+function isWebAddress(url: string): boolean {
+	const parsed = URL.parse(url.trim());
+	return Boolean(parsed && (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname);
+}
+
+/** An address as found in text, without the punctuation that ends its sentence or closes its markdown link. */
+function trimAddress(found: string): string {
+	let address = found;
+	for (;;) {
+		const last = address.at(-1);
+		if (last && ".,;:!?]".includes(last)) address = address.slice(0, -1);
+		else if (last === ")" && address.split(")").length > address.split("(").length) address = address.slice(0, -1);
+		else return address;
+	}
+}
+
 // Code, which is never a citation: a fenced block (to its closing fence, or the end of the text) and an inline span.
 const CODE = /(?:```|~~~)[\s\S]*?(?:```|~~~|$)|(`+)(?!`)(?:(?!\n\n)[\s\S])+?(?<!`)\1(?!`)/g;
 const ADDRESS = /https?:\/\/[^\s<>"'`]+/gi;
@@ -149,8 +186,7 @@ const LISTED = /^[ \t>]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|references|citat
 export function citedPages(text: string): Set<string> {
 	const pages = new Set<string>();
 	for (const match of text.replace(CODE, " ").matchAll(ADDRESS)) {
-		// An address ends before the punctuation that closes its sentence or its markdown link.
-		pages.add(pageKey(match[0].replace(/[).,;:!?\]]+$/, "")));
+		pages.add(matchKey(trimAddress(match[0])));
 	}
 	return pages;
 }
@@ -162,12 +198,14 @@ export function citedPages(text: string): Set<string> {
  */
 export function answerLists(text: string, searches: readonly RecordedSearch[]): string {
 	const sources = new Map<string, RecordedResult>();
-	for (const search of searches) for (const result of search.results) if (!sources.has(pageKey(result.url))) sources.set(pageKey(result.url), result);
+	for (const search of searches) {
+		for (const result of search.results) if (isWebAddress(result.url) && !sources.has(pageKey(result.url))) sources.set(pageKey(result.url), result);
+	}
 	let used: Array<{ citation: string; from: string }> = [];
 	let unread: string[] = [];
 	if (!LISTED.test(text)) {
 		const cited = citedPages(text);
-		const ordered = [...sources.entries()];
+		const ordered = [...sources.values()].map((result): [string, RecordedResult] => [matchKey(result.url), result]);
 		used = ordered.filter(([key]) => cited.has(key))
 			.map(([, result]) => ({ citation: citation({ title: result.title, url: result.url, published_date: result.date }), from: result.from }));
 		unread = ordered.filter(([key, result]) => !cited.has(key) && wayFrom(result.from) === "direct").map(([, result]) => readNotCited(result.url));

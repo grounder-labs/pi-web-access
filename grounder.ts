@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { applyDomainFilter } from "./domain-filter-normalization.ts";
+import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
@@ -28,6 +29,23 @@ interface GrounderResult {
 	title?: unknown;
 	url?: unknown;
 	text?: unknown;
+	published_date?: unknown;
+}
+
+export interface GrounderSearchOptions extends SearchOptions {
+	/** Return each result's whole page text as inline content, so its page need not be fetched again. */
+	includeContent?: boolean;
+	/** The goal the search serves, sent as Grounder's `purpose`. */
+	objective?: string;
+}
+
+/** One mapped result, with the page text and date kept until the reply is built. */
+interface MappedResult {
+	title: string;
+	url: string;
+	snippet: string;
+	content: string;
+	publishedDate: string | null;
 }
 
 let cachedConfig: WebSearchConfig | null = null;
@@ -110,11 +128,12 @@ function prepareQuery(query: string): string {
 	return prepared.trim();
 }
 
-export async function searchWithGrounder(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
+export async function searchWithGrounder(query: string, options: GrounderSearchOptions = {}): Promise<SearchResponse> {
 	query = prepareQuery(query);
 	if (!query) throw new Error("Grounder search query must not be empty");
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
+	const purpose = options.objective?.trim();
 	const headers: Record<string, string> = {
 		Accept: "application/json",
 		"Content-Type": "application/json",
@@ -129,9 +148,10 @@ export async function searchWithGrounder(query: string, options: SearchOptions =
 		response = await fetchWithCredentialRedirects(resolveProviderApiUrl("grounder", GROUNDER_SEARCH_URL, loadConfig().grounderBaseUrl), {
 			method: "POST",
 			headers,
-			// Only the question. Grounder returns at most 5 results and takes no count or recency, so
-			// numResults trims the reply here and the domain filter is applied to the returned addresses.
-			body: JSON.stringify({ query }),
+			// The question, and the objective as `purpose` when there is one. Grounder returns at most 5 results and
+			// takes no count or recency, so numResults trims the reply here and the domain filter is applied to the
+			// returned addresses.
+			body: JSON.stringify({ query, ...(purpose ? { purpose } : {}) }),
 			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 		}, ["Authorization"]);
 		if (!response.ok) {
@@ -167,7 +187,7 @@ export async function searchWithGrounder(query: string, options: SearchOptions =
 		throw outgoing;
 	}
 	activityMonitor.logComplete(activityId, response.status);
-	const mapped: SearchResponse["results"] = [];
+	const mapped: MappedResult[] = [];
 	const seen = new Set<string>();
 	for (const entry of entries) {
 		if (!entry || typeof entry !== "object") continue;
@@ -180,10 +200,32 @@ export async function searchWithGrounder(query: string, options: SearchOptions =
 			title: text(entry.title),
 			url: resultUrl.href,
 			snippet: text(entry.text).slice(0, MAX_SNIPPET_CHARS),
+			content: typeof entry.text === "string" ? entry.text : "",
+			publishedDate: typeof entry.published_date === "string" && entry.published_date.trim()
+				? entry.published_date.trim().slice(0, 10)
+				: null,
 		});
 	}
-	const results = applyDomainFilter(mapped, options.domainFilter)
+	const kept = applyDomainFilter(mapped, options.domainFilter)
 		.slice(0, numResults)
 		.map((result, index) => ({ ...result, title: result.title || `Source ${index + 1}` }));
-	return { answer: formatSearchResultsAsAnswer(results), results };
+	const results: SearchResponse["results"] = kept.map(({ title, url, snippet }) => ({ title, url, snippet }));
+	// A result's date follows its source line in the shared `Published:` form.
+	const answer = kept
+		.map(result => formatSearchResultsAsAnswer([result]) + (result.publishedDate ? `\nPublished: ${result.publishedDate}` : ""))
+		.join("\n\n");
+	const searchResponse: SearchResponse = { answer, results };
+	if (options.includeContent) {
+		const inlineContent = mapInlineContent(kept);
+		if (inlineContent.length > 0) searchResponse.inlineContent = inlineContent;
+	}
+	return searchResponse;
+}
+
+// Grounder sends each result's whole page text, so it is returned as the page's content and the page is not
+// fetched again. A result with no text is left out, and only its page is fetched.
+function mapInlineContent(results: readonly MappedResult[]): ExtractedContent[] {
+	return results.flatMap(result => result.content.trim().length > 0
+		? [{ url: result.url, title: result.title, content: result.content, error: null }]
+		: []);
 }

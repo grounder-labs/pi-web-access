@@ -8,6 +8,7 @@ import { test } from "node:test";
 const grounderModuleUrl = new URL("../grounder.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../gemini-search.ts", import.meta.url).href;
 const curatorPageModuleUrl = new URL("../curator-page.ts", import.meta.url).href;
+const coreModuleUrl = new URL("../web-tool-core.ts", import.meta.url).href;
 
 // A saved Grounder search response, cut down from the `search.answer` fixture of Grounder's own API tests
 // to the fields this provider and its callers use.
@@ -87,7 +88,7 @@ test("Grounder sends exactly the question, with no key, and maps the saved respo
 	]);
 	assert.equal(
 		output.result.answer,
-		"The building was finished in 1935.\nSource: The main building (https://source.example/building)\n\n"
+		"The building was finished in 1935.\nSource: The main building (https://source.example/building)\nPublished: 2026-01-02\n\n"
 			+ "Construction began in 1931.\nSource: A history of the building (https://source.example/history)",
 	);
 });
@@ -172,6 +173,140 @@ test("Grounder strips the query, cuts it to 2,000 characters, and sends nothing 
 	assert.deepEqual(output.keys, [["query"], ["query"], ["query"]]);
 	assert.equal(output.errors.length, 2);
 	for (const error of output.errors) assert.match(error, /Grounder search query must not be empty/);
+});
+
+test("Grounder returns each result's page text as inline content only when content is asked for", async () => {
+	const output = await inHome({}, `
+		globalThis.fetch = async () => new Response(JSON.stringify({ results: [
+			...${JSON.stringify(ANSWER.results)},
+			{ title: "No text", url: "https://source.example/empty", text: "   " },
+			{ title: "Excluded", url: "https://elsewhere.example/page", text: "Not in the filter." },
+		] }), { status: 200 });
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const withContent = await searchWithGrounder("q", { includeContent: true, domainFilter: ["source.example"] });
+		const withoutContent = await searchWithGrounder("q", { domainFilter: ["source.example"] });
+		console.log(JSON.stringify({ withContent, withoutContent }));
+	`);
+	assert.deepEqual(output.withContent.results.map(r => r.url), [
+		"https://source.example/building", "https://source.example/history", "https://source.example/empty",
+	]);
+	assert.deepEqual(output.withContent.inlineContent, [
+		{ url: "https://source.example/building", title: "The main building", content: "The building was finished in 1935.", error: null },
+		{ url: "https://source.example/history", title: "A history of the building", content: "Construction began in 1931.", error: null },
+	]);
+	assert.equal(output.withoutContent.inlineContent, undefined);
+});
+
+test("Grounder keeps the whole page text inline while the snippet stays short", async () => {
+	const output = await inHome({}, `
+		const page = "Paragraph one.\\\\n\\\\n" + "word ".repeat(5000);
+		globalThis.fetch = async () => new Response(JSON.stringify({ results: [{ title: "Long", url: "https://source.example/long", text: page }] }), { status: 200 });
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const result = await searchWithGrounder("q", { includeContent: true });
+		console.log(JSON.stringify({ page, result }));
+	`);
+	assert.equal(output.result.inlineContent[0].content, output.page);
+	assert.equal(output.result.results[0].snippet.length, 2000);
+});
+
+test("Grounder shows each result's published date after its source line, and none when there is no date", async () => {
+	const output = await inHome({}, `
+		globalThis.fetch = async () => new Response(JSON.stringify({ results: [
+			{ title: "Dated", url: "https://source.example/dated", text: "Dated text.", published_date: "2026-01-02" },
+			{ title: "Timestamped", url: "https://source.example/stamped", text: "Stamped text.", published_date: "2025-11-30T08:00:00Z" },
+			{ title: "Undated", url: "https://source.example/undated", text: "Undated text." },
+			{ title: "Blank date", url: "https://source.example/blank", text: "Blank text.", published_date: " " },
+		] }), { status: 200 });
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		console.log(JSON.stringify(await searchWithGrounder("q")));
+	`);
+	assert.equal(output.answer, [
+		"Dated text.\nSource: Dated (https://source.example/dated)\nPublished: 2026-01-02",
+		"Stamped text.\nSource: Timestamped (https://source.example/stamped)\nPublished: 2025-11-30",
+		"Undated text.\nSource: Undated (https://source.example/undated)",
+		"Blank text.\nSource: Blank date (https://source.example/blank)",
+	].join("\n\n"));
+	for (const result of output.results) assert.deepEqual(Object.keys(result), ["title", "url", "snippet"]);
+});
+
+test("Grounder sends an objective as purpose, and only the question without one", async () => {
+	const output = await inHome({}, `
+		const bodies = [];
+		globalThis.fetch = async (_url, init) => {
+			bodies.push(init.body);
+			return new Response(JSON.stringify({ results: [] }), { status: 200 });
+		};
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		await searchWithGrounder("with objective", { objective: "  Find when it was built.  " });
+		await searchWithGrounder("blank objective", { objective: "   " });
+		await searchWithGrounder("no objective");
+		console.log(JSON.stringify(bodies));
+	`);
+	assert.deepEqual(output, [
+		JSON.stringify({ query: "with objective", purpose: "Find when it was built." }),
+		JSON.stringify({ query: "blank objective" }),
+		JSON.stringify({ query: "no objective" }),
+	]);
+});
+
+// The web tool itself: with includeContent, pages Grounder sent text for are never fetched again.
+const PAGE_URL = "http://93.184.216.34/no-text";
+const pageHtml = "<html><head><title>Fetched Page</title></head><body><article><h1>Fetched Page</h1><p>"
+	+ "This page was fetched by the web tool because the search sent no text for it. ".repeat(12) + "</p></article></body></html>";
+
+function runWebTool(body, response) {
+	return inHome({}, `
+		const requests = [];
+		globalThis.fetch = async (input, init) => {
+			const url = String(input instanceof Request ? input.url : input);
+			requests.push({ url, body: init?.body ?? null });
+			if (url === "https://api.grounder.net/v1/search") return new Response(JSON.stringify(${JSON.stringify(response)}), { status: 200 });
+			if (url === ${JSON.stringify(PAGE_URL)}) return new Response(${JSON.stringify(pageHtml)}, { headers: { "content-type": "text/html; charset=utf-8" } });
+			throw new Error("Unexpected fetch: " + url);
+		};
+		const { createStandaloneWebToolCore } = await import(${JSON.stringify(coreModuleUrl)});
+		const core = createStandaloneWebToolCore();
+		const out = await (async () => { ${body} })();
+		console.log(JSON.stringify({ out, requests }));
+	`);
+}
+
+test("web_search with includeContent uses Grounder's page text and fetches no result page", async () => {
+	const { out, requests } = await runWebTool(`
+		const result = await core.webSearch({ query: "When was the main building finished?", provider: "grounder", includeContent: true });
+		const pages = [];
+		for (const urlIndex of [0, 1]) pages.push((await core.getSearchContent({ responseId: result.details.fetchId, urlIndex })).content[0].text);
+		return { text: result.content[0].text, pages };
+	`, ANSWER);
+	assert.deepEqual(requests.map(r => r.url), ["https://api.grounder.net/v1/search"]);
+	assert.match(out.text, /Full content for 2 sources is ready as responseId/);
+	assert.doesNotMatch(out.text, /in background|Will notify/);
+	assert.match(out.pages[0], /The building was finished in 1935\./);
+	assert.match(out.pages[1], /Construction began in 1931\./);
+});
+
+test("web_search with includeContent fetches only the page Grounder sent no text for", async () => {
+	const { out, requests } = await runWebTool(`
+		const result = await core.webSearch({ query: "q", provider: "grounder", includeContent: true });
+		const pages = [];
+		for (const urlIndex of [0, 1]) pages.push((await core.getSearchContent({ responseId: result.details.fetchId, urlIndex })).content[0].text);
+		return { text: result.content[0].text, pages };
+	`, { results: [ANSWER.results[0], { title: "No text", url: PAGE_URL, text: "" }] });
+	assert.deepEqual(requests.map(r => r.url), ["https://api.grounder.net/v1/search", PAGE_URL]);
+	assert.match(out.text, /Full content for 2 sources is ready as responseId/);
+	assert.match(out.pages[0], /The building was finished in 1935\./);
+	assert.match(out.pages[1], /fetched by the web tool because the search sent no text/);
+});
+
+test("web_search passes an objective to Grounder as purpose", async () => {
+	const { requests } = await runWebTool(`
+		await core.webSearch({ query: "with objective", provider: "grounder", objective: "Find when it was built." });
+		await core.webSearch({ query: "no objective", provider: "grounder" });
+	`, ANSWER);
+	assert.deepEqual(requests.map(r => r.body), [
+		JSON.stringify({ query: "with objective", purpose: "Find when it was built." }),
+		JSON.stringify({ query: "no objective" }),
+	]);
 });
 
 test("Grounder fails a 401, a 402 and a 429 with Grounder's message and what to do", async () => {

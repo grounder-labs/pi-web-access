@@ -46,8 +46,9 @@ interface DisplayBody {
 	usage?: { steps?: unknown };
 	note?: unknown;
 	topics?: Array<Record<string, never>>;
-	direct?: { format?: string | null; pages?: Array<Record<string, never>> };
+	direct?: { format?: string | null; pages?: Array<Record<string, never>>; note?: unknown };
 	closed?: Array<Record<string, never>>;
+	unread?: Array<Record<string, unknown>>;
 	citation_request?: unknown;
 }
 
@@ -133,8 +134,9 @@ function displayBody(envelope: Record<string, unknown>): DisplayBody {
 		...(isRecord(envelope.usage) ? { usage: { steps: envelope.usage.steps } } : {}),
 		note: envelope.note,
 		...(records(envelope.topics) ? { topics: records(envelope.topics) } : {}),
-		...(direct ? { direct: { format: textOrNull(direct.format), ...(records(direct.pages) ? { pages: records(direct.pages) } : {}) } } : {}),
+		...(direct ? { direct: { format: textOrNull(direct.format), ...(records(direct.pages) ? { pages: records(direct.pages) } : {}), note: direct.note } } : {}),
 		...(records(envelope.closed) ? { closed: records(envelope.closed) } : {}),
+		...(records(envelope.unread) ? { unread: records(envelope.unread) } : {}),
 		citation_request: envelope.citation_request,
 	};
 }
@@ -165,11 +167,46 @@ function answerEntry(result: MappedResult): string {
 	].join("\n");
 }
 
+// Why Grounder could not read a page, by the reason the reply's `unread` gives: the words of Grounder's Hermes plugin.
+const UNREAD_NOTES: Readonly<Record<string, string>> = {
+	not_found: "Grounder could not read this page: it does not exist (the site answers 404). Search for its right address.",
+	refused: "Grounder could not read this page: its site does not allow readers.",
+	timed_out: "Grounder could not read this page in time: the site was too slow. Try again.",
+};
+const NOT_READ_NOTE = "Grounder could not read this page, or its site does not allow it.";
+const NOT_READ_MIXED_NOTE = "Grounder could not read these pages, or their sites do not allow it.";
+const FOUND_NO_PAGE_NOTE = "Grounder found no page it could read. It made no other search.";
+
+/** Why no page was read, one sentence for all of them: the reason they share, or the sentence that covers every reason. */
+function unreadNote(unread: ReadonlyArray<Record<string, unknown>>): string | null {
+	if (!unread.length) return null;
+	const reasons = new Set(unread.map(page => (typeof page.reason === "string" ? page.reason : "")));
+	if (unread.length > 1 && reasons.size > 1) return NOT_READ_MIXED_NOTE;
+	const [reason = ""] = reasons;
+	const note = Object.hasOwn(UNREAD_NOTES, reason) ? UNREAD_NOTES[reason]! : NOT_READ_NOTE;
+	return unread.length === 1 ? note : note.replace("this page", "these pages");
+}
+
+/** Whether the reply says something of its own about a search that showed nothing: a source's note, its own note, or a closed site. */
+function saysWhy(body: DisplayBody): boolean {
+	return Boolean((body.topics ?? []).some(topic => text((topic as Record<string, unknown>).note))
+		|| text(body.direct?.note) || text(body.note)
+		|| (body.closed ?? []).some(entry => text((entry as Record<string, unknown>).site) && text((entry as Record<string, unknown>).reason)));
+}
+
+/** What the answer says when the search showed no result: why no page was read, or, for a site search, that none was found. */
+function emptyNotes(body: DisplayBody, readingSite: boolean): string[] {
+	const unread = unreadNote(body.unread ?? []);
+	if (unread) return [unread];
+	return readingSite && !saysWhy(body) ? [FOUND_NO_PAGE_NOTE] : [];
+}
+
 /**
  * The answer text: the results under the Sources heading of the way each came, then "Tried, not used" when the
- * reply gives lines for it, then the sentence that asks the model to cite each result it uses.
+ * reply gives lines for it, then the sentence that asks the model to cite each result it uses. A search that showed
+ * no result says why, when it can.
  */
-function buildAnswer(kept: readonly MappedResult[], body: DisplayBody, askNoList = false): string {
+function buildAnswer(kept: readonly MappedResult[], body: DisplayBody, askNoList = false, readingSite = false): string {
 	const heads = headings(body);
 	const blocks = WAYS.flatMap(way => {
 		const entries = kept.filter(result => wayFrom(result.from) === way).map(answerEntry);
@@ -177,6 +214,7 @@ function buildAnswer(kept: readonly MappedResult[], body: DisplayBody, askNoList
 	});
 	const tried = triedNotUsed(body, providerName);
 	if (tried.length) blocks.push([TRIED_HEADING, ...tried.map(line => `- ${line}`)].join("\n"));
+	if (!kept.length) blocks.push(...emptyNotes(body, readingSite));
 	if (kept.length) blocks.push(`${text(body.citation_request) || CITE_REMINDER}${askNoList ? ` ${NO_LIST_REQUEST}` : ""}`);
 	return blocks.join("\n\n");
 }
@@ -228,6 +266,27 @@ function siteOf(domainFilter: readonly string[] | undefined): string | null {
 	return included.size === 1 && site && site.length <= MAX_SITE_CHARS ? site : null;
 }
 
+/**
+ * A one-site search has Grounder read the page it finds, so it goes as a read does: with the person's own user agent,
+ * found as a read finds it, and the read's format. With no user agent the site is not sent and the search goes out without it.
+ */
+async function siteReadOf(site: string | null, apiKey: string | null, signal?: AbortSignal): Promise<{ site: string; user_agent?: string; format: GrounderFormat } | null> {
+	if (!site) return null;
+	const format = loadGrounderFormat();
+	let agent: { send: string | undefined } | null;
+	try {
+		const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+		agent = await readUserAgent(apiKey, signal ? AbortSignal.any([timeout, signal]) : timeout);
+	} catch (err) {
+		// A setting that is not a user agent stops the search, as it stops a read; a settings call that failed sends no site.
+		if (signal?.aborted) throw new Error("Aborted");
+		if (isGrounderConfigError(err)) throw err;
+		agent = null;
+	}
+	if (!agent) return null;
+	return { site, ...(agent.send ? { user_agent: agent.send } : {}), format };
+}
+
 // No key is needed, so the provider is always usable once it is named.
 export function isGrounderAvailable(): boolean {
 	return true;
@@ -247,7 +306,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const purpose = options.objective?.trim();
-	const site = siteOf(options.domainFilter);
+	const siteRead = await siteReadOf(siteOf(options.domainFilter), apiKey, options.signal);
 	const headers = grounderHeaders(apiKey);
 	// Usage context goes only with the person's own `true` for grounderShareUsageContext.
 	const context = loadConfig().grounderShareUsageContext === true ? usageContext(options.extensionContext) : null;
@@ -264,7 +323,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 			// The question, a one-site domain filter as `site`, and the objective as `purpose` when there is one.
 			// Grounder returns at most 5 results and takes no count or recency, so numResults trims the reply here and
 			// the whole domain filter is applied to the returned addresses.
-			body: JSON.stringify({ query, ...(site ? { site } : {}), ...(purpose ? { purpose } : {}), ...(context ? { context } : {}) }),
+			body: JSON.stringify({ query, ...(siteRead ?? {}), ...(purpose ? { purpose } : {}), ...(context ? { context } : {}) }),
 			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 		}, ["Authorization"]);
 		if (!response.ok) {
@@ -334,7 +393,7 @@ export async function searchWithGrounder(query: string, options: GrounderSearchO
 		tried: triedNotUsed(body, providerName),
 		results: kept.map(result => ({ url: result.url, title: result.citeTitle, date: result.citeDate, from: result.from })),
 	});
-	const answer = buildAnswer(kept, body, askNoList);
+	const answer = buildAnswer(kept, body, askNoList, Boolean(siteRead));
 	const searchResponse: SearchResponse = { answer, results };
 	if (options.includeContent) {
 		const inlineContent = mapInlineContent(kept);

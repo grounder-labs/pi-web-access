@@ -50,7 +50,7 @@ async function createHome(config = {}) {
 function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "GROUNDER_API_KEY", "GROUNDER_BASE_URL", "OPENAI_API_KEY", "BRAVE_API_KEY",
+		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "GROUNDER_API_KEY", "GROUNDER_BASE_URL", "GROUNDER_USER_AGENT", "OPENAI_API_KEY", "BRAVE_API_KEY",
 		"PARALLEL_API_KEY", "TINYFISH_API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
 		"JINA_API_KEY", "KAGI_API_KEY", "BOCHA_API_KEY", "OLLAMA_API_KEY", "ANYSEARCH_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY",
 		"BRIGHTDATA_API_KEY", "VALYU_API_KEY", "SEARXNG_BASE_URL", "EXA_API_KEY", "PERPLEXITY_API_KEY", "GEMINI_API_KEY",
@@ -473,12 +473,13 @@ test("a domain filter that includes exactly one site sends it as Grounder's site
 			["not a domain"],
 		]) kept.push((await searchWithGrounder("X25519MLKEM768 Chrome 131", { domainFilter })).results.map(result => result.url));
 		console.log(JSON.stringify({ bodies, kept }));
-	`);
+	`, { GROUNDER_USER_AGENT: "Browser/1.0" });
 	const query = "X25519MLKEM768 Chrome 131";
+	const site = { query, site: "chromium.org", user_agent: "Browser/1.0", format: "full-page" };
 	assert.deepEqual(output.bodies, [
-		{ query, site: "chromium.org" },
-		{ query, site: "chromium.org" },
-		{ query, site: "chromium.org" },
+		site,
+		site,
+		site,
 		{ query },
 		{ query },
 		{ query },
@@ -489,4 +490,111 @@ test("a domain filter that includes exactly one site sends it as Grounder's site
 	assert.deepEqual(output.kept[1], ["https://blog.chromium.org/a"]);
 	assert.deepEqual(output.kept[3], ["https://blog.chromium.org/a", "https://ads.chromium.org/b"]);
 	assert.deepEqual(output.kept[5], ["https://blog.chromium.org/a"]);
+});
+
+/** Runs one-site and other searches with a stubbed Grounder, the settings answer given, and prints each request body. */
+function siteSearches(searches, settings = { direct: {} }) {
+	return `
+		const bodies = [];
+		globalThis.fetch = async (url, init) => {
+			if (String(url) === "https://api.grounder.net/v1/search/settings") return new Response(JSON.stringify(${JSON.stringify(settings)}), { status: 200 });
+			bodies.push(JSON.parse(init.body));
+			return new Response(JSON.stringify({ results: [] }), { status: 200 });
+		};
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const errors = [];
+		for (const options of ${JSON.stringify(searches)}) {
+			try { await searchWithGrounder("q", options); } catch (err) { errors.push(err.message); }
+		}
+		console.log(JSON.stringify({ bodies, errors }));
+	`;
+}
+const ONE_SITE = [{ domainFilter: ["chromium.org"] }];
+
+test("a one-site search sends the user agent a page read would, and no site when there is none", async () => {
+	const site = (more) => ({ query: "q", site: "chromium.org", ...more, format: "full-page" });
+	const fromEnv = await inHome({ grounderUserAgent: "Config/1.0" }, siteSearches(ONE_SITE), { GROUNDER_USER_AGENT: "Env/1.0" });
+	assert.deepEqual(fromEnv.bodies, [site({ user_agent: "Env/1.0" })]);
+	const fromConfig = await inHome({ grounderUserAgent: "Config/1.0", fetchContent: { userAgent: "Fetch/1.0" } }, siteSearches(ONE_SITE));
+	assert.deepEqual(fromConfig.bodies, [site({ user_agent: "Config/1.0" })]);
+	const fromFetchContent = await inHome({ fetchContent: { userAgent: "Fetch/1.0" } }, siteSearches(ONE_SITE));
+	assert.deepEqual(fromFetchContent.bodies, [site({ user_agent: "Fetch/1.0" })]);
+	// With a key and one saved on the account, none is sent and Grounder uses the saved one, as for a read.
+	const saved = await inHome({ grounderApiKey: "k" }, siteSearches(ONE_SITE, { direct: { user_agent: "Saved/1.0" } }));
+	assert.deepEqual(saved.bodies, [site({})]);
+	// None anywhere: the search goes out without the site.
+	assert.deepEqual((await inHome({ grounderApiKey: "k" }, siteSearches(ONE_SITE))).bodies, [{ query: "q" }]);
+	assert.deepEqual((await inHome({}, siteSearches(ONE_SITE))).bodies, [{ query: "q" }]);
+});
+
+test("format goes only with a site, from grounderFormat, and a bad grounderFormat stops only a one-site search", async () => {
+	const output = await inHome({ grounderUserAgent: "Config/1.0", grounderFormat: "highlights" }, siteSearches([
+		{ domainFilter: ["chromium.org"] },
+		{},
+		{ domainFilter: ["chromium.org", "chromestatus.com"] },
+	]));
+	assert.deepEqual(output.bodies, [
+		{ query: "q", site: "chromium.org", user_agent: "Config/1.0", format: "highlights" },
+		{ query: "q" },
+		{ query: "q" },
+	]);
+	const bad = await inHome({ grounderUserAgent: "Config/1.0", grounderFormat: "pdf" }, siteSearches([{ domainFilter: ["chromium.org"] }, {}]));
+	assert.deepEqual(bad.bodies, [{ query: "q" }]);
+	assert.equal(bad.errors.length, 1);
+	assert.match(bad.errors[0], /grounderFormat in .* must be one of: full-page, highlights, summary/);
+});
+
+test("a search that shows no result says why no page was read, in the Hermes plugin's words", async () => {
+	const replies = [
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "not_found" }] },
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "refused" }] },
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "timed_out" }] },
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "unreadable" }] },
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "refused" }, { url: "https://a.example/y", reason: "refused" }] },
+		{ results: [], unread: [{ url: "https://a.example/x", reason: "refused" }, { url: "https://a.example/y", reason: "timed_out" }] },
+		{ results: [{ title: "Read", url: "https://a.example/z", text: "Text." }], unread: [{ url: "https://a.example/x", reason: "refused" }] },
+		{ results: [] },
+	];
+	const output = await inHome({}, `
+		const replies = ${JSON.stringify(replies)};
+		let next = 0;
+		globalThis.fetch = async () => new Response(JSON.stringify(replies[next++]), { status: 200 });
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const answers = [];
+		for (const _ of replies) answers.push((await searchWithGrounder("q")).answer);
+		console.log(JSON.stringify(answers));
+	`);
+	assert.deepEqual(output.slice(0, 6), [
+		"Grounder could not read this page: it does not exist (the site answers 404). Search for its right address.",
+		"Grounder could not read this page: its site does not allow readers.",
+		"Grounder could not read this page in time: the site was too slow. Try again.",
+		"Grounder could not read this page, or its site does not allow it.",
+		"Grounder could not read these pages: its site does not allow readers.",
+		"Grounder could not read these pages, or their sites do not allow it.",
+	]);
+	assert.ok(!output[6].includes("could not read"), output[6]);
+	assert.equal(output[7], "");
+});
+
+test("a one-site search that read nothing says so, unless the reply says why", async () => {
+	const output = await inHome({ grounderUserAgent: "Config/1.0" }, `
+		const replies = [
+			{ results: [] },
+			{ results: [], closed: [{ site: "chromium.org", reason: "Its owner allows none of the ways Grounder reaches a site." }] },
+			{ results: [] },
+		];
+		let next = 0;
+		globalThis.fetch = async () => new Response(JSON.stringify(replies[next++]), { status: 200 });
+		const { searchWithGrounder } = await import(${JSON.stringify(grounderModuleUrl)});
+		const answers = [];
+		answers.push((await searchWithGrounder("q", { domainFilter: ["chromium.org"] })).answer);
+		answers.push((await searchWithGrounder("q", { domainFilter: ["chromium.org"] })).answer);
+		answers.push((await searchWithGrounder("q")).answer);
+		console.log(JSON.stringify(answers));
+	`);
+	assert.deepEqual(output, [
+		"Grounder found no page it could read. It made no other search.",
+		"Tried, not used:\n- chromium.org: closed to Grounder",
+		"",
+	]);
 });

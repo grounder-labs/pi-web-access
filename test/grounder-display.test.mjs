@@ -45,6 +45,7 @@ function answerFor(reply) {
 			const env = { ...process.env, PI_CODING_AGENT_DIR: home };
 			delete env.GROUNDER_API_KEY;
 			delete env.GROUNDER_BASE_URL;
+			delete env.GROUNDER_USER_AGENT;
 			const child = spawnSync(process.execPath, ["--input-type=module"], {
 				input: `
 					globalThis.fetch = async (url) => {

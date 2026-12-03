@@ -29,6 +29,7 @@ async function run(steps, config = {}) {
 		const env = { ...process.env, PI_CODING_AGENT_DIR: home };
 		delete env.GROUNDER_API_KEY;
 		delete env.GROUNDER_BASE_URL;
+		delete env.GROUNDER_USER_AGENT;
 		const child = spawnSync(process.execPath, ["--input-type=module"], {
 			input: `
 				const steps = ${JSON.stringify(steps)};
@@ -348,8 +349,8 @@ test("a site goes in one body with the purpose and the usage context", async () 
 	const { bodies } = await run([
 		{ start: "Is X25519MLKEM768 on by default?" },
 		{ search: withCite(EVERY_MISS.answer), options: { domainFilter: ["chromium.org", "-ads.chromium.org"], objective: "Find the launch post." } },
-	], { grounderShareUsageContext: true });
-	assert.deepEqual(Object.keys(bodies[0]), ["query", "site", "purpose", "context"]);
+	], { grounderShareUsageContext: true, grounderUserAgent: "Browser/1.0" });
+	assert.deepEqual(Object.keys(bodies[0]), ["query", "site", "user_agent", "format", "purpose", "context"]);
 	assert.equal(bodies[0].site, "chromium.org");
 	assert.equal(bodies[0].purpose, "Find the launch post.");
 	assert.deepEqual(Object.keys(bodies[0].context).sort(), ["agent", "prompt_content", "prompt_ref", "session_ref"]);

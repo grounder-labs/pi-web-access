@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { citation, fromOf, headings, providerName, sourceLists, triedNotUsed } from "../grounder-display.ts";
+import { CITE_REMINDER, citation, fromOf, headings, plainTitle, providerName, sourceLists, triedNotUsed, withoutWhy } from "../grounder-display.ts";
 
 const grounderModuleUrl = new URL("../grounder.ts", import.meta.url).href;
 // Grounder's recorded display cases, copied unchanged from its public Hermes plugin.
@@ -25,7 +25,7 @@ for (const one of DISPLAY.source_lists) {
 		assert.deepEqual(from, one.from);
 		assert.deepEqual(triedNotUsed(answer, providerName), one.tried);
 		assert.deepEqual(headings(answer), one.headings);
-		const used = answer.results.map((result, index) => ({ citation: citation(result), from: from[index] }));
+		const used = answer.results.map((result, index) => ({ citation: citation(result), from: from[index], ...(one.numbered ? { n: index + 1 } : {}) }));
 		assert.equal(sourceLists(used, one.tried, one.headings), one.lists);
 	});
 }
@@ -77,12 +77,15 @@ for (const one of DISPLAY.source_lists) {
 		const answer = await answerFor({ ...one.answer, citation_request: "Cite each result." });
 		const lines = answer.split("\n");
 		const recorded = blocksOf(one.lists);
-		// Each Sources heading the recorded lists show opens a block of the answer, and no other heading does.
+		// Each way the recorded lists show opens a block of the answer under this search's own heading (MCP's search text keeps
+		// the web fallback's reason, which is about this search), and no other heading does.
 		const shown = lines.filter((line) => line.startsWith("Sources, "));
-		assert.deepEqual(shown, Object.keys(recorded).filter((head) => head.startsWith("Sources, ")));
+		const listed = Object.keys(recorded).filter((head) => head.startsWith("Sources, "));
+		const ways = ["direct", "provider", "web"].filter((way) => listed.some((head) => head.startsWith(`Sources, ${{ direct: "Grounder direct", provider: "provider", web: "web fallback" }[way]}`)));
+		assert.deepEqual(shown, ways.map((way) => one.headings[way]));
 		// Under each heading, the results of that way in order, each with its citation and From.
-		for (const head of shown) {
-			const cites = recorded[head].split("\n").slice(1);
+		for (const [i, head] of shown.entries()) {
+			const cites = recorded[listed[i]].split("\n").slice(1).map((line) => line.replace(/^- \[\d+\] /, "- "));
 			const body = answer.slice(answer.indexOf(head));
 			const next = body.slice(head.length).search(/\n\n(Sources, |Tried, not used:)/);
 			const block = next < 0 ? body : body.slice(0, head.length + next);
@@ -90,10 +93,11 @@ for (const one of DISPLAY.source_lists) {
 			assert.equal(citeLines.length, cites.length);
 			for (const [index, line] of cites.entries()) assert.ok(line.startsWith(`- ${citeLines[index]}`), `${line} / ${citeLines[index]}`);
 		}
-		const tried = recorded["Tried, not used:"];
-		if (tried) assert.ok(answer.includes(tried), answer);
+		// The search's own text tells the model what was tried even when nothing was used; the lists under an answer do not.
+		if (one.tried.length) assert.ok(answer.includes(["Tried, not used:", ...one.tried.map((line) => `- ${line}`)].join("\n")), answer);
 		else assert.ok(!answer.includes("Tried, not used:"));
-		if (one.answer.results.length) assert.ok(answer.endsWith("\n\nCite each result."));
+		// pi's own citation request, never the reply's.
+		if (one.answer.results.length) assert.ok(answer.endsWith(`\n\n${CITE_REMINDER}`));
 	});
 }
 
@@ -129,8 +133,16 @@ test("the Grounder answer puts each result under its way, with its From, then Tr
 		"- h.example, Grounder direct: not tried, no way in",
 		"- nytimes.com: closed to Grounder",
 		"",
-		"Cite every result your answer uses by its \"Cite as\" line.",
+		CITE_REMINDER,
 	].join("\n"));
+});
+
+test("a title is cited in plain words in the Cite as line, and the web fallback's reason comes off its heading only beside another list", async () => {
+	const answer = await answerFor({ results: [{ title: "Example Show (TV) [PDF] a\\b <i> `x` *y* _z_", url: "https://example.com/d", text: "D." }] });
+	assert.ok(answer.includes("Cite as: [Example Show (TV) (PDF) a/b \u2039i\u203a 'x' *y* _z_](https://example.com/d) (example.com)"), answer);
+	assert.equal(plainTitle("a [b] \\ <c> `d`"), "a (b) / \u2039c\u203a 'd'");
+	assert.equal(withoutWhy("Sources, web fallback (1.2 s, no source fits):"), "Sources, web fallback (1.2 s):");
+	assert.equal(withoutWhy("Sources, web fallback (no source fits):"), "Sources, web fallback:");
 });
 
 test("a reply with no citation request is asked to cite in Grounder's own words, and a reply with no results is not", async () => {

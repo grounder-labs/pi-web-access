@@ -215,7 +215,8 @@ function buildAnswer(kept: readonly MappedResult[], body: DisplayBody, askNoList
 	const tried = triedNotUsed(body, providerName);
 	if (tried.length) blocks.push([TRIED_HEADING, ...tried.map(line => `- ${line}`)].join("\n"));
 	if (!kept.length) blocks.push(...emptyNotes(body, readingSite));
-	if (kept.length) blocks.push(`${text(body.citation_request) || CITE_REMINDER}${askNoList ? ` ${NO_LIST_REQUEST}` : ""}`);
+	// pi's own words, which name the "Cite as" line it prints; a reply's own citation request may not.
+	if (kept.length) blocks.push(`${CITE_REMINDER}${askNoList ? ` ${NO_LIST_REQUEST}` : ""}`);
 	return blocks.join("\n\n");
 }
 

@@ -8,13 +8,15 @@ import { test } from "node:test";
 
 import { Markdown } from "@earendil-works/pi-tui";
 
-import { answerLists, citedPages, gapBeforeLists, isAnswerLists, matchKey, promptHeadings } from "../grounder-answer.ts";
+import { answerLists, citedPages, gapBeforeLists, isAnswerLists, matchKey, promptHeadings, samePage } from "../grounder-answer.ts";
+import { CITE_REMINDER } from "../grounder-display.ts";
 
 const answerModuleUrl = new URL("../grounder-answer.ts", import.meta.url).href;
 const grounderModuleUrl = new URL("../grounder.ts", import.meta.url).href;
 // Grounder's recorded display cases, copied unchanged from its public Hermes plugin.
 const { display: DISPLAY } = JSON.parse(readFileSync(new URL("./grounder-display-cases.json", import.meta.url), "utf8"));
-const CITE = "Cite each result.";
+// pi asks for citations in its own words, whatever the reply's citation_request says (withCite gives the reply another one).
+const CITE = CITE_REMINDER;
 const NO_LIST = "End the answer with its last sentence: write no Sources, References or Citations list, since Grounder adds the lists of every cited result's title and link under the answer, by the way each came, with what was tried and not used, and one you write costs tokens for nothing.";
 
 /**
@@ -78,7 +80,7 @@ const answer = (text, extra = []) => ({ role: "assistant", content: [{ type: "th
 const appended = (result) => result.message.content.at(-1).text;
 
 const [EVERY_MISS] = DISPLAY.source_lists;
-const withCite = (reply) => ({ ...reply, citation_request: CITE });
+const withCite = (reply) => ({ ...reply, citation_request: "Cite each result as a markdown link." });
 
 test("an answer citing one result by link gets exactly that result's Sources list, and Tried with read, not cited first", async () => {
 	const { out } = await run([
@@ -266,8 +268,8 @@ for (const one of DISPLAY.source_lists) {
 			{ search: withCite(one.answer) },
 			{ end: answer(links ? `See ${links}.` : "Nothing fit.") },
 		]);
-		// A case whose recorded lists are empty adds nothing to the answer.
-		if (one.lists) assert.equal(appended(out[2]), `\n${one.lists}`);
+		// A case whose recorded lists are empty adds nothing to the answer. pi's answers cite by link, so its lists carry no numbers.
+		if (one.lists) assert.equal(appended(out[2]), `\n${one.numbered ? one.lists.replace(/^- \[\d+\] /gm, "- ") : one.lists}`);
 		else assert.equal(out[2], null);
 	});
 }
@@ -299,7 +301,38 @@ test("only a web address is listed: a javascript: or data: result is neither a s
 	];
 	const text = "[Script](javascript:alert(1)) [Data](data:text/html,<b>x</b>) and https://ok.example/page";
 	assert.equal(answerLists(text, searchOf(results)), "Sources, Grounder direct:\n- [Ok](https://ok.example/page) (ok.example) · summary");
-	assert.equal(answerLists("Nothing cited.", searchOf(results)), "Tried, not used:\n- ok.example, Grounder direct: read, not cited");
+	// Nothing cited and no list of the answer's own: "Tried, not used" has no list to sit under.
+	assert.equal(answerLists("Nothing cited.", searchOf(results)), "");
+});
+
+test("Tried, not used shows only under a Sources list, or under the answer's own list", () => {
+	const searches = [{ ...searchOf([{ url: "https://a.example/p", title: "P", date: null, from: "Exa" }])[0], tried: ["nytimes.com: closed to Grounder"] }];
+	assert.equal(answerLists("See https://a.example/p.", searches), "Sources, provider:\n- [P](https://a.example/p) (a.example) · via Exa\n\nTried, not used:\n- nytimes.com: closed to Grounder");
+	assert.equal(answerLists("Nothing cited.", searches), "");
+	assert.equal(answerLists("Done.\n\n## Sources\n- https://a.example/p", searches), "Tried, not used:\n- nytimes.com: closed to Grounder");
+});
+
+test("one page returned twice is one source and one line, as Hermes's _same_page keys it", () => {
+	for (const [one, two] of [
+		["https://www.a.example/Page", "https://a.example/page/"],
+		["https://a.example/p?id=1", "https://a.example/p?id=1/"],
+		["https://a.example/p?b=2&a=1", "http://A.example/p?a=1&b=2#x"],
+	]) assert.equal(samePage(one), samePage(two), `${one} / ${two}`);
+	const results = [
+		{ url: "https://www.a.example/Page", title: "Page", date: null, from: "Exa" },
+		{ url: "https://a.example/page/", title: "Page again", date: null, from: "Exa" },
+	];
+	assert.equal(answerLists("See https://a.example/page.", [...searchOf([results[0]]), ...searchOf([results[1]])]),
+		"Sources, provider:\n- [Page](https://www.a.example/Page) (a.example) · via Exa");
+});
+
+test("a cited address that is bare, linked, in emphasis or without its query cites its page", () => {
+	const page = { url: "https://a.example/p?id=7", title: "P", date: null, from: "Exa" };
+	const line = "Sources, provider:\n- [P](https://a.example/p?id=7) (a.example) · via Exa";
+	for (const text of ["See https://a.example/p?id=7.", "See [P](https://a.example/p?id=7).", "See **https://a.example/p?id=7**.", "See _https://a.example/p?id=7_", "See https://a.example/p."]) {
+		assert.equal(answerLists(text, searchOf([page])), line, text);
+	}
+	assert.equal(answerLists("See https://a.example/q.", searchOf([page])), "");
 });
 
 // The theme pi's interactive mode passes Markdown, here leaving every style off so the lines are plain text.

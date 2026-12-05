@@ -139,6 +139,14 @@ export function pageKey(url: string): string {
 	return query ? `${host}${path}?${query.split("&").sort().join("&")}` : `${host}${path}`;
 }
 
+/**
+ * A page's address as the lists under an answer tell two results apart: the page key without case and without a trailing slash,
+ * so one page a search returned twice (`.../a` and `.../A/`, or `?id=1` and `?id=1/`) is one source and one line.
+ */
+export function samePage(url: string): string {
+	return pageKey(url).toLowerCase().replace(/\/+$/, "");
+}
+
 /** Each run of percent escapes decoded, a malformed one left as written. */
 function decoded(text: string): string {
 	return text.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
@@ -150,9 +158,9 @@ function decoded(text: string): string {
 	});
 }
 
-/** The key a cited address is matched on: the page key with its path percent-decoded, so `%28` and `(` are one address. */
+/** The key a cited address is matched on: the same-page key with its path percent-decoded, so `%28` and `(` are one address. */
 export function matchKey(url: string): string {
-	const key = pageKey(url);
+	const key = samePage(url);
 	// A key is host, then path, then `?` and query; a host holds neither `/` nor `?`.
 	const queryAt = key.indexOf("?") < 0 ? key.length : key.indexOf("?");
 	const pathAt = key.indexOf("/") < 0 || key.indexOf("/") > queryAt ? queryAt : key.indexOf("/");
@@ -165,12 +173,12 @@ function isWebAddress(url: string): boolean {
 	return Boolean(parsed && (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname);
 }
 
-/** An address as found in text, without the punctuation that ends its sentence or closes its markdown link. */
+/** An address as found in text, without the punctuation or emphasis that ends its sentence or closes its markdown link. */
 function trimAddress(found: string): string {
 	let address = found;
 	for (;;) {
 		const last = address.at(-1);
-		if (last && ".,;:!?]".includes(last)) address = address.slice(0, -1);
+		if (last && ".,;:!?]}*_".includes(last)) address = address.slice(0, -1);
 		else if (last === ")" && address.split(")").length > address.split("(").length) address = address.slice(0, -1);
 		else return address;
 	}
@@ -193,25 +201,28 @@ export function citedPages(text: string): Set<string> {
 
 /**
  * The two boxes under an answer: each Grounder result it cites, once, under the heading of the way it came; then what was tried
- * and not used, first each Grounder direct result it did not cite. When the answer wrote its own Sources list, neither the lists
- * nor those lines are added.
+ * and not used, first each Grounder direct result it did not cite. A result is cited by its address, bare or linked, or by its
+ * address without the query. When the answer wrote its own Sources list, neither the lists nor those lines are added, and
+ * "Tried, not used" shows only under a Sources list or the answer's own.
  */
 export function answerLists(text: string, searches: readonly RecordedSearch[]): string {
 	const sources = new Map<string, RecordedResult>();
 	for (const search of searches) {
-		for (const result of search.results) if (isWebAddress(result.url) && !sources.has(pageKey(result.url))) sources.set(pageKey(result.url), result);
+		for (const result of search.results) if (isWebAddress(result.url) && !sources.has(samePage(result.url))) sources.set(samePage(result.url), result);
 	}
+	const listed = LISTED.test(text);
 	let used: Array<{ citation: string; from: string }> = [];
 	let unread: string[] = [];
-	if (!LISTED.test(text)) {
-		const cited = citedPages(text);
-		const ordered = [...sources.values()].map((result): [string, RecordedResult] => [matchKey(result.url), result]);
-		used = ordered.filter(([key]) => cited.has(key))
-			.map(([, result]) => ({ citation: citation({ title: result.title, url: result.url, published_date: result.date }), from: result.from }));
-		unread = ordered.filter(([key, result]) => !cited.has(key) && wayFrom(result.from) === "direct").map(([, result]) => readNotCited(result.url));
+	if (!listed) {
+		const pages = citedPages(text);
+		const cited = (url: string): boolean => pages.has(matchKey(url)) || pages.has(matchKey(url.split("?")[0]!));
+		const ordered = [...sources.values()];
+		used = ordered.filter(result => cited(result.url))
+			.map(result => ({ citation: citation({ title: result.title, url: result.url, published_date: result.date }), from: result.from }));
+		unread = ordered.filter(result => !cited(result.url) && wayFrom(result.from) === "direct").map(result => readNotCited(result.url));
 	}
 	const tried = [...new Set([...unread, ...searches.flatMap(search => search.tried)])];
-	return sourceLists(used, tried, promptHeadings(searches));
+	return sourceLists(used, tried, promptHeadings(searches), listed);
 }
 
 type Content = { type: string; text?: string };

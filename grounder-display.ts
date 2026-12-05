@@ -118,17 +118,38 @@ export function triedNotUsed(body: Tried, name: (id: string) => string): string[
 	return [...new Set(lines)];
 }
 
-/** The Sources lists and "Tried, not used", each result as its citation and From. A list with nothing in it is left out. */
-export function sourceLists(used: ReadonlyArray<{ citation: string; from: string }>, tried: readonly string[], heads: Partial<Record<Way, string>> = {}): string {
-	const line = (one: { citation: string; from: string }): string => {
+/** A web fallback heading without the reason it ran: `Sources, web fallback (2.5 s, no source fits):` reads `Sources, web fallback (2.5 s):`. */
+export function withoutWhy(head: string): string {
+	return Object.values(FALLBACK_WHY).reduce((text, why) => text.replace(`, ${why})`, ")").replace(` (${why})`, ""), head);
+}
+
+/**
+ * A page's title as one line of link text: a square bracket would end the link's text, a backslash would escape its end, and an
+ * angle bracket or a backtick could open markup, so each becomes a look-alike. A parenthesis, an asterisk or an underscore stays.
+ */
+export function plainTitle(title: string): string {
+	return title.replace(/[[\]\\<>`]/g, (char) => ({ "[": "(", "]": ")", "\\": "/", "<": "\u2039", ">": "\u203a", "`": "'" })[char] ?? char);
+}
+
+/**
+ * The Sources lists and "Tried, not used", each result as its citation and From. A list with nothing in it is left out.
+ * An entry with a number `n` starts with it, for answers that cite by number. "Tried, not used" sits under a Sources list: with
+ * no source used and no list the answer wrote itself (`listed`), it is left out. Beside another list, the web fallback's heading
+ * does not say why it ran.
+ */
+export function sourceLists(used: ReadonlyArray<{ citation: string; from: string; n?: number }>, tried: readonly string[], heads: Partial<Record<Way, string>> = {}, listed = false): string {
+	const line = (one: { citation: string; from: string; n?: number }): string => {
 		const way = wayFrom(one.from);
-		if (way === "direct") return `- ${one.citation}${one.from.startsWith(`${DIRECT} · `) ? ` · ${one.from.slice(DIRECT.length + 3)}` : ""}`;
+		const lead = `- ${one.n === undefined ? "" : `[${one.n}] `}${one.citation}`;
+		if (way === "direct") return `${lead}${one.from.startsWith(`${DIRECT} · `) ? ` · ${one.from.slice(DIRECT.length + 3)}` : ""}`;
 		const server = way === "web" ? one.from.slice(WEB_FROM.length) : one.from;
-		return `- ${one.citation}${server ? ` · via ${server}` : ""}`;
+		return `${lead}${server ? ` · via ${server}` : ""}`;
 	};
+	const ways = WAYS.map((way): [string, string[]] => [heads[way] ?? heading(way), used.filter((one) => wayFrom(one.from) === way).map(line)]);
+	const several = ways.filter(([, lines]) => lines.length).length > 1;
 	const lists: Array<[string, string[]]> = [
-		...WAYS.map((way): [string, string[]] => [heads[way] ?? heading(way), used.filter((one) => wayFrom(one.from) === way).map(line)]),
-		[TRIED_HEADING, tried.map((one) => `- ${one}`)],
+		...ways.map(([title, lines], i): [string, string[]] => [several && WAYS[i] === "web" ? withoutWhy(title) : title, lines]),
+		...(used.length || listed ? [[TRIED_HEADING, tried.map((one) => `- ${one}`)] as [string, string[]]] : []),
 	];
 	return lists.filter(([, lines]) => lines.length).map(([title, lines]) => [title, ...lines].join("\n")).join("\n\n");
 }
@@ -173,13 +194,13 @@ export const day = (date: string): string => {
 };
 const linkTarget = (url: string): string => oneLine(url).trim().replace(/[\s()<>]/g, (char) => (char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char)));
 
-/** How an answer cites a result: its title linked, then its site and its date when it has one. A result with no title is linked by its site. */
+/** How an answer cites a result: its plain title linked, then its site and its date when it has one. A result with no title is linked by its site. */
 export function citation(r: { title: string; url: string; published_date?: Maybe<string> }): string {
 	const host = site(oneLine(r.url));
 	const title = oneLine(r.title).trim();
-	const named = title ? `${title.charAt(0).toUpperCase()}${title.slice(1)}` : host;
+	const named = title ? plainTitle(`${title.charAt(0).toUpperCase()}${title.slice(1)}`) : host;
 	const about = [...(title && host ? [host] : []), ...(r.published_date ? [day(r.published_date)] : [])];
-	const linked = r.url.trim() ? `[${named.replace(/[\\[\]]/g, "\\$&")}](${linkTarget(r.url)})` : named;
+	const linked = r.url.trim() ? `[${named}](${linkTarget(r.url)})` : named;
 	return `${linked}${about.length ? ` (${about.join(", ")})` : ""}`;
 }
 

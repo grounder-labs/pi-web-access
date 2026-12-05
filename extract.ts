@@ -331,6 +331,22 @@ function jinaReaderGuidance(routing: FetchRouting, providerOrder: FetchProvider[
 		? `  • Enable the keyless Jina Reader fallback: add "jina" to your existing fetchRouting.providers and set fetchRouting.allowRemoteHostedProviders to true in ${WEB_SEARCH_CONFIG_PATH} (${optInCaveat}; ${privacy})`
 		: `  • Enable the keyless Jina Reader fallback: add "jina" to your existing fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} (${privacy})`;
 }
+/** Fallback-list hint for Grounder's reader: null when Grounder can run for
+ * this fetch (it ran, or its own error says what it lacks), and otherwise names
+ * only the config change still missing. */
+function grounderReaderGuidance(routing: FetchRouting, providerOrder: FetchProvider[]): string | null {
+	if (providerOrder.includes("grounder")) return null;
+	if (routing.providers.includes("grounder")) {
+		return `  • Enable the Grounder reader: set fetchRouting.allowRemoteHostedProviders to true in ${WEB_SEARCH_CONFIG_PATH} (Grounder is already in your fetch provider order; this also allows the other hosted providers in your fetch provider order; target URLs are read through Grounder)`;
+	}
+	return `  • Set grounderUserAgent in ${WEB_SEARCH_CONFIG_PATH} or GROUNDER_USER_AGENT and add "grounder" to fetchRouting.providers`;
+}
+
+/** A page too large for the direct fetch is one Grounder's reader can still read: it takes larger pages and returns only their text. */
+function isTooLargeForDirectFetch(error: string): boolean {
+	return error.startsWith("Response too large");
+}
+
 function abortedResult(url: string): ExtractedContent {
 	return { url, title: "", content: "", error: "Aborted" };
 }
@@ -868,12 +884,18 @@ export async function extractContent(
 	const parseErrorResult = (message: string): ExtractedContent => httpResult
 		? { ...httpResult, error: message }
 		: { url, title: "", content: "", error: message };
+	// Set when the direct fetch found the page too large and Grounder can read it here: routing then goes on to Grounder alone.
+	let grounderOnly = false;
 	const runHttpProvider = async (): Promise<ExtractedContent | null> => {
 		const { declaredLinks: discoveredLinks = [], ...result } = await extractViaHttp(url, fetchTimeoutMs, signal, options);
 		httpResult = result;
 		declaredLinks = discoveredLinks;
 		if (signal?.aborted) return abortedResult(url);
 		if (!httpResult.error) return httpResult;
+		if (isTooLargeForDirectFetch(httpResult.error) && providerOrder.includes("grounder")) {
+			grounderOnly = true;
+			return null;
+		}
 		if (isNonRecoverableHttpError(httpResult.error) || httpResult.error === options?.rejectDirectImages) {
 			return httpResult;
 		}
@@ -901,6 +923,7 @@ export async function extractContent(
 
 	for (const provider of providerOrder) {
 		if (signal?.aborted) return abortedResult(url);
+		if (grounderOnly && provider !== "grounder") continue;
 
 		if (provider === "http") {
 			const result = await runHttpProvider();
@@ -1157,6 +1180,7 @@ export async function extractContent(
 
 	const searchToolName = options?.toolNames?.webSearch;
 	const jinaHint = jinaReaderGuidance(fetchRouting, providerOrder, Boolean(remoteUrl) && !fetchRouting.allowRemoteHostedProviders);
+	const grounderHint = grounderReaderGuidance(fetchRouting, providerOrder);
 	const guidance = [
 		finalHttpResult?.error ?? "No fetch_content provider returned content",
 		...(firecrawlError ? [`Firecrawl fallback failed: ${firecrawlError}`] : []),
@@ -1185,7 +1209,7 @@ export async function extractContent(
 		`  • Set brightdataApiKey and brightdataUnlockerZone in ${WEB_SEARCH_CONFIG_PATH} or BRIGHTDATA_API_KEY and BRIGHTDATA_UNLOCKER_ZONE`,
 		`  • Set deepseekApiKey in ${WEB_SEARCH_CONFIG_PATH} or DEEPSEEK_API_KEY and add "deepseek" to fetchRouting.providers`,
 		`  • Set exaApiKey in ${WEB_SEARCH_CONFIG_PATH} or EXA_API_KEY and add "exa" to fetchRouting.providers`,
-		`  • Set grounderUserAgent in ${WEB_SEARCH_CONFIG_PATH} or GROUNDER_USER_AGENT and add "grounder" to fetchRouting.providers`,
+		...(grounderHint ? [grounderHint] : []),
 		`  • Set tabstackApiKey in ${WEB_SEARCH_CONFIG_PATH} or TABSTACK_API_KEY and add "tabstack" to fetchRouting.providers`,
 		// Gemini page fetching is a model route, so it is no way forward under the retrieval-only policy.
 		...(getRetrievalOnlyPolicy().enabled ? [] : [`  • Set GEMINI_API_KEY in ${WEB_SEARCH_CONFIG_PATH}`, `  • ${browserCookieAccessHintLine()}`]),

@@ -55,7 +55,7 @@ const NEXT = "Markdown Content:\n# Next Provider\n\n" + "This page was fetched b
  * as the next provider, and every page itself answers 403. pi-web-access fetches a remote page directly before any hosted
  * provider, so a hosted provider such as Grounder runs only once that direct fetch has failed.
  */
-async function run(config, script, { env = {}, read = READ, settings = null, status = 200 } = {}) {
+async function run(config, script, { env = {}, read = READ, settings = null, status = 200, page = null } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "pi-grounder-fetch-"));
 	try {
 		await writeFile(join(root, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
@@ -79,6 +79,8 @@ async function run(config, script, { env = {}, read = READ, settings = null, sta
 					}
 					if (url === ${JSON.stringify(SETTINGS)}) return new Response(JSON.stringify(${JSON.stringify(settings)}), { status: 200 });
 					if (url.startsWith("https://r.jina.ai/")) return new Response(${JSON.stringify(NEXT)}, { status: 200 });
+					const page = ${JSON.stringify(page)};
+					if (page) return new Response("<html><body>" + "a".repeat(page.bytes) + "</body></html>", { status: 200, headers: { "content-type": page.type } });
 					return new Response("blocked", { status: 403 });
 				};
 				const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -255,4 +257,68 @@ test("a bad grounderFormat or grounderUserAgent stops the fetch instead of movin
 		assert.equal(out.content, "");
 		assert.match(out.error, message);
 	}
+});
+
+// A page larger than the direct fetch's 5 MB limit, and one of a type it does not read.
+const TOO_LARGE = { bytes: 6 * 1024 * 1024, type: "text/html; charset=utf-8" };
+const BINARY = { bytes: 10, type: "application/octet-stream" };
+const READERS = { fetchRouting: { providers: ["http", "jina", "grounder"], allowRemoteHostedProviders: true }, grounderUserAgent: BROWSER };
+const jinaCalls = calls => calls.filter(call => call.url.startsWith("https://r.jina.ai/"));
+// The Grounder lines of "Fallback options" (the config path itself may hold the word, so the line's own words decide).
+const hintLines = error => error.slice(error.indexOf("Fallback options:")).split("\n").filter(line => /^  • (?:Set grounderUserAgent |Enable the Grounder reader)/.test(line));
+
+test("a page too large for the direct fetch goes on to Grounder, past every other reader", async () => {
+	const { out, calls } = await run(READERS, fetchPage, { page: TOO_LARGE });
+	assert.equal(out.error, null);
+	assert.match(out.content, /Step one\./);
+	assert.deepEqual(grounderCalls(calls).map(call => call.url), [SEARCH]);
+	assert.deepEqual(jinaCalls(calls), [], "Jina is not called");
+});
+
+test("a page too large for the direct fetch ends the fetch as before when Grounder cannot run here", async () => {
+	for (const config of [
+		{ fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true }, grounderUserAgent: BROWSER },
+		{ fetchRouting: { providers: ["http", "jina", "grounder"] }, grounderUserAgent: BROWSER },
+	]) {
+		const { out, calls } = await run(config, fetchPage, { page: TOO_LARGE });
+		assert.equal(out.error, "Response too large (5MB)", JSON.stringify(config));
+		assert.deepEqual(grounderCalls(calls), []);
+		assert.deepEqual(jinaCalls(calls), []);
+	}
+});
+
+test("when Grounder also fails on a page too large for the direct fetch, the error names both", async () => {
+	const { out, calls } = await run(READERS, fetchPage, { page: TOO_LARGE, status: 500, read: { error: { code: "internal", message: "broken" } } });
+	assert.deepEqual(jinaCalls(calls), []);
+	const lines = out.error.split("\n");
+	assert.equal(lines[0], "Response too large (5MB)");
+	assert.match(lines[1], /^Grounder fallback failed: Grounder read error 500/);
+});
+
+test("other errors that end the direct fetch still end it: an unsupported content type never reaches Grounder", async () => {
+	const { out, calls } = await run(READERS, fetchPage, { page: BINARY });
+	assert.equal(out.error, "Unsupported content type: application/octet-stream");
+	assert.deepEqual(grounderCalls(calls), []);
+	assert.deepEqual(jinaCalls(calls), []);
+});
+
+test("the Grounder line in Fallback options shows only what is missing, and none once Grounder can run", async () => {
+	const setUp = '  • Set grounderUserAgent in ';
+	// Not in the providers: how to add it.
+	const missing = await run({ fetchRouting: { providers: ["http"] } }, fetchPage);
+	assert.deepEqual(hintLines(missing.out.error).map(line => line.slice(0, setUp.length)), [setUp]);
+	assert.match(hintLines(missing.out.error)[0], /add "grounder" to fetchRouting\.providers$/);
+	// In the providers, but hosted readers are off for a remote address: turn them on.
+	const off = await run({ fetchRouting: { providers: ["http", "grounder"] }, grounderUserAgent: BROWSER }, fetchPage);
+	assert.equal(hintLines(off.out.error).length, 1);
+	assert.match(hintLines(off.out.error)[0], /^  • Enable the Grounder reader: set fetchRouting\.allowRemoteHostedProviders to true in .* \(Grounder is already in your fetch provider order; /);
+	// Able to run: it ran and failed, or it had no user agent, which its own error says. No line, and no network call to decide.
+	const failed = await run({ fetchRouting: { providers: ["http", "grounder"], allowRemoteHostedProviders: true }, grounderUserAgent: BROWSER }, fetchPage,
+		{ status: 500, read: { error: { code: "internal", message: "broken" } } });
+	assert.match(failed.out.error, /Grounder fallback failed: /);
+	assert.deepEqual(hintLines(failed.out.error), []);
+	const noAgent = await run({ fetchRouting: { providers: ["http", "grounder"], allowRemoteHostedProviders: true } }, fetchPage);
+	assert.match(noAgent.out.error, /Grounder fallback failed: Grounder reads a page with your own browser's user agent/);
+	assert.deepEqual(hintLines(noAgent.out.error), []);
+	assert.deepEqual(grounderCalls(noAgent.calls), []);
 });

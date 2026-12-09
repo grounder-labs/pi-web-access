@@ -189,6 +189,8 @@ const CODE = /(?:```|~~~)[\s\S]*?(?:```|~~~|$)|(`+)(?!`)(?:(?!\n\n)[\s\S])+?(?<!
 const ADDRESS = /https?:\/\/[^\s<>"'`]+/gi;
 // A heading or label that starts a Sources list the model wrote itself: the word alone on its line, or as a label with a colon.
 const LISTED = /^[ \t>]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?(?:sources|references|citations)(?:,[ \t]*(?:grounder direct|provider|web fallback)(?:[ \t]*\([^)\n]*\))?)?(?:\*\*|__)?[ \t]*(?::|$)/im;
+// A "Tried, not used" heading or label the model wrote itself, from the lines Grounder's answer gave it: the list is not added a second time.
+const TRIED_LISTED = /^[ \t>]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?tried,?[ \t]+not[ \t]+used(?:\*\*|__)?[ \t]*(?::|$)/im;
 
 /** The pages an answer links to or names by address, outside code. */
 export function citedPages(text: string): Set<string> {
@@ -203,7 +205,8 @@ export function citedPages(text: string): Set<string> {
  * The two boxes under an answer: each Grounder result it cites, once, under the heading of the way it came; then what was tried
  * and not used, first each Grounder direct result it did not cite. A result is cited by its address, bare or linked, or by its
  * address without the query. When the answer wrote its own Sources list, neither the lists nor those lines are added, and
- * "Tried, not used" shows only under a Sources list or the answer's own.
+ * "Tried, not used" shows only under a Sources list or the answer's own. When the answer wrote its own "Tried, not used" list,
+ * that list is not added again.
  */
 export function answerLists(text: string, searches: readonly RecordedSearch[]): string {
 	const sources = new Map<string, RecordedResult>();
@@ -221,7 +224,7 @@ export function answerLists(text: string, searches: readonly RecordedSearch[]): 
 			.map(result => ({ citation: citation({ title: result.title, url: result.url, published_date: result.date }), from: result.from }));
 		unread = ordered.filter(result => !cited(result.url) && wayFrom(result.from) === "direct").map(result => readNotCited(result.url));
 	}
-	const tried = [...new Set([...unread, ...searches.flatMap(search => search.tried)])];
+	const tried = TRIED_LISTED.test(text) ? [] : [...new Set([...unread, ...searches.flatMap(search => search.tried)])];
 	return sourceLists(used, tried, promptHeadings(searches), listed);
 }
 

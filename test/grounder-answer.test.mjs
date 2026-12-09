@@ -312,6 +312,19 @@ test("Tried, not used shows only under a Sources list, or under the answer's own
 	assert.equal(answerLists("Done.\n\n## Sources\n- https://a.example/p", searches), "Tried, not used:\n- nytimes.com: closed to Grounder");
 });
 
+test("an answer that wrote its own Tried, not used list does not get a second one", () => {
+	const searches = [{ ...searchOf([{ url: "https://a.example/p", title: "P", date: null, from: "Exa" }])[0], tried: ["nytimes.com: closed to Grounder"] }];
+	const sources = "Sources, provider:\n- [P](https://a.example/p) (a.example) · via Exa";
+	for (const own of ["Tried, not used:", "## Tried, not used", "**Tried, not used:**", "> Tried not used:", "### **Tried, not used**"]) {
+		const text = `See https://a.example/p.\n\n${own}\n- nytimes.com: closed to Grounder`;
+		assert.equal(answerLists(text, searches), sources, own);
+	}
+	// With its own Sources list too, nothing is added.
+	assert.equal(answerLists("Done.\n\n## Sources\n- https://a.example/p\n\nTried, not used:\n- nytimes.com: closed to Grounder", searches), "");
+	// The words inside a sentence are not a list.
+	assert.ok(answerLists("See https://a.example/p. Some were tried, not used here.", searches).includes("Tried, not used:\n- nytimes.com"));
+});
+
 test("one page returned twice is one source and one line, as Hermes's _same_page keys it", () => {
 	for (const [one, two] of [
 		["https://www.a.example/Page", "https://a.example/page/"],
